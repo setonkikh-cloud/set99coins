@@ -744,6 +744,8 @@ def api_supplies():
                 total_amount = float(supply[5]) if supply[5] else 0.0
                 
                 profitability = None
+                total_sales = None
+                profit = None
                 # Исключаем из расчета рентабельности:
                 # - активные займы (is_loan = 1 AND loan_amount > 0) - после погашения рассчитываем
                 # - комиссионные, под реализацию
@@ -766,7 +768,7 @@ def api_supplies():
                     sales_row = cursor.fetchone()
                     total_sales = float(sales_row[0]) if sales_row and sales_row[0] else 0.0
                     profit = total_sales - total_amount
-                    profitability = (profit / total_amount) * 100
+                    profitability = (profit / total_amount) * 100 if total_amount else None
                 
                 # Проверяем количество проданных монет для выявления несоответствий
                 cursor.execute('''
@@ -810,7 +812,9 @@ def api_supplies():
                     'supplier_full_name': supply[16] if len(supply) > 16 else None,
                     'sold_coins': sold_coins,
                     'remaining_coins': remaining_coins,
-                    'profitability': round(profitability, 2) if profitability is not None else None
+                    'profitability': round(profitability, 2) if profitability is not None else None,
+                    'total_sales': round(total_sales, 2) if total_sales is not None else None,
+                    'profit': round(profit, 2) if profit is not None else None
                 })
             except Exception as e:
                 print(f"Ошибка при обработке поставки {supply[0] if len(supply) > 0 else 'неизвестно'}: {e}")
