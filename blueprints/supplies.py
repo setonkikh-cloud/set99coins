@@ -857,6 +857,7 @@ def api_supplies():
                 continue
         
         conn.commit()
+        
         conn.close()
         
         # Логируем поставки с отрицательным остатком
