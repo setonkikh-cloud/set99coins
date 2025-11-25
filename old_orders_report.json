@@ -1,0 +1,960 @@
+{
+  "base_url": "http://127.0.0.1:5002",
+  "folder": "old_orders",
+  "total": 90,
+  "processed": [
+    {
+      "file": "old_orders\\order-2295755_15.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2295755\" уже существует (ID: 40554)",
+      "details": {
+        "error": "Заказ с номером сделки \"2295755\" уже существует (ID: 40554)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2295914_24.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2295914\" уже существует (ID: 40557)",
+      "details": {
+        "error": "Заказ с номером сделки \"2295914\" уже существует (ID: 40557)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2296353_56.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"Ерофеев Сергей Николаевич\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "Ерофеев Сергей Николаевич",
+          "name": "Ерофеев Сергей Николаевич"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"Ерофеев Сергей Николаевич\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2296432_1.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"Andr REF\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "Andr REF",
+          "name": "Andr REF"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"Andr REF\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2296865_1.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2296865\" уже существует (ID: 40558)",
+      "details": {
+        "error": "Заказ с номером сделки \"2296865\" уже существует (ID: 40558)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2298634_25.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2298634\" уже существует (ID: 40559)",
+      "details": {
+        "error": "Заказ с номером сделки \"2298634\" уже существует (ID: 40559)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2299087_76.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2299087\" уже существует (ID: 40560)",
+      "details": {
+        "error": "Заказ с номером сделки \"2299087\" уже существует (ID: 40560)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2299782_4.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2299782\" уже существует (ID: 40561)",
+      "details": {
+        "error": "Заказ с номером сделки \"2299782\" уже существует (ID: 40561)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2300212_77.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2300212\" уже существует (ID: 40562)",
+      "details": {
+        "error": "Заказ с номером сделки \"2300212\" уже существует (ID: 40562)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2300665_16.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2300665\" уже существует (ID: 40563)",
+      "details": {
+        "error": "Заказ с номером сделки \"2300665\" уже существует (ID: 40563)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2301718_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2301718\" уже существует (ID: 40564)",
+      "details": {
+        "error": "Заказ с номером сделки \"2301718\" уже существует (ID: 40564)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2301889_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2301889\" уже существует (ID: 40565)",
+      "details": {
+        "error": "Заказ с номером сделки \"2301889\" уже существует (ID: 40565)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2302517_78.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2302517\" уже существует (ID: 40566)",
+      "details": {
+        "error": "Заказ с номером сделки \"2302517\" уже существует (ID: 40566)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2302771_4.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2302771\" уже существует (ID: 40567)",
+      "details": {
+        "error": "Заказ с номером сделки \"2302771\" уже существует (ID: 40567)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2303219_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2303219\" уже существует (ID: 40568)",
+      "details": {
+        "error": "Заказ с номером сделки \"2303219\" уже существует (ID: 40568)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2303902_22.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2303902\" уже существует (ID: 40569)",
+      "details": {
+        "error": "Заказ с номером сделки \"2303902\" уже существует (ID: 40569)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2303926_24.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2303926\" уже существует (ID: 40570)",
+      "details": {
+        "error": "Заказ с номером сделки \"2303926\" уже существует (ID: 40570)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2304116_6.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2304116\" уже существует (ID: 40571)",
+      "details": {
+        "error": "Заказ с номером сделки \"2304116\" уже существует (ID: 40571)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2304246_79.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2304246\" уже существует (ID: 40572)",
+      "details": {
+        "error": "Заказ с номером сделки \"2304246\" уже существует (ID: 40572)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2305481_41.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2305481\" уже существует (ID: 40573)",
+      "details": {
+        "error": "Заказ с номером сделки \"2305481\" уже существует (ID: 40573)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2305780_121.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2305780\" уже существует (ID: 40574)",
+      "details": {
+        "error": "Заказ с номером сделки \"2305780\" уже существует (ID: 40574)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2306203_2.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2306203\" уже существует (ID: 40575)",
+      "details": {
+        "error": "Заказ с номером сделки \"2306203\" уже существует (ID: 40575)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2306418_1.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"SEVER777\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "SEVER777",
+          "name": "SEVER777"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"SEVER777\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2306650_24.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2306650\" уже существует (ID: 40576)",
+      "details": {
+        "error": "Заказ с номером сделки \"2306650\" уже существует (ID: 40576)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2306818_39.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2306818\" уже существует (ID: 40577)",
+      "details": {
+        "error": "Заказ с номером сделки \"2306818\" уже существует (ID: 40577)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2307025_26.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2307025\" уже существует (ID: 40578)",
+      "details": {
+        "error": "Заказ с номером сделки \"2307025\" уже существует (ID: 40578)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2307082_80.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2307082\" уже существует (ID: 40579)",
+      "details": {
+        "error": "Заказ с номером сделки \"2307082\" уже существует (ID: 40579)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2307416_75.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2307416\" уже существует (ID: 40580)",
+      "details": {
+        "error": "Заказ с номером сделки \"2307416\" уже существует (ID: 40580)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2307560_42.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2307560\" уже существует (ID: 40581)",
+      "details": {
+        "error": "Заказ с номером сделки \"2307560\" уже существует (ID: 40581)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2308059_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"Синие цены\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "Синие цены",
+          "name": "Синие цены"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"Синие цены\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2308424_83.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2308424\" уже существует (ID: 40582)",
+      "details": {
+        "error": "Заказ с номером сделки \"2308424\" уже существует (ID: 40582)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2308670_3.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2308670\" уже существует (ID: 40583)",
+      "details": {
+        "error": "Заказ с номером сделки \"2308670\" уже существует (ID: 40583)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2308958_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2308958\" уже существует (ID: 40584)",
+      "details": {
+        "error": "Заказ с номером сделки \"2308958\" уже существует (ID: 40584)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309139_81.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309139\" уже существует (ID: 40585)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309139\" уже существует (ID: 40585)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309579_2.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309579\" уже существует (ID: 40586)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309579\" уже существует (ID: 40586)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309642_32.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309642\" уже существует (ID: 40587)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309642\" уже существует (ID: 40587)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309663_25.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309663\" уже существует (ID: 40588)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309663\" уже существует (ID: 40588)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309674_78.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309674\" уже существует (ID: 40589)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309674\" уже существует (ID: 40589)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309695_22.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309695\" уже существует (ID: 40590)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309695\" уже существует (ID: 40590)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309708_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309708\" уже существует (ID: 40591)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309708\" уже существует (ID: 40591)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309715_28.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309715\" уже существует (ID: 40592)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309715\" уже существует (ID: 40592)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309723_75.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309723\" уже существует (ID: 40593)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309723\" уже существует (ID: 40593)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309839_6.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309839\" уже существует (ID: 40594)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309839\" уже существует (ID: 40594)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309881_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"НВТ\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "НВТ",
+          "name": "НВТ"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"НВТ\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2309934_7.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2309934\" уже существует (ID: 40595)",
+      "details": {
+        "error": "Заказ с номером сделки \"2309934\" уже существует (ID: 40595)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2310058_101.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2310058\" уже существует (ID: 40596)",
+      "details": {
+        "error": "Заказ с номером сделки \"2310058\" уже существует (ID: 40596)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2310150_27.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2310150\" уже существует (ID: 40597)",
+      "details": {
+        "error": "Заказ с номером сделки \"2310150\" уже существует (ID: 40597)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2310169_21.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2310169\" уже существует (ID: 40598)",
+      "details": {
+        "error": "Заказ с номером сделки \"2310169\" уже существует (ID: 40598)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2310577_50.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2310577\" уже существует (ID: 40599)",
+      "details": {
+        "error": "Заказ с номером сделки \"2310577\" уже существует (ID: 40599)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2311458_72.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2311458\" уже существует (ID: 40600)",
+      "details": {
+        "error": "Заказ с номером сделки \"2311458\" уже существует (ID: 40600)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2311564_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2311564\" уже существует (ID: 40601)",
+      "details": {
+        "error": "Заказ с номером сделки \"2311564\" уже существует (ID: 40601)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2312308_6.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2312308\" уже существует (ID: 40602)",
+      "details": {
+        "error": "Заказ с номером сделки \"2312308\" уже существует (ID: 40602)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2312980_26.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2312980\" уже существует (ID: 40603)",
+      "details": {
+        "error": "Заказ с номером сделки \"2312980\" уже существует (ID: 40603)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2313866_82.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2313866\" уже существует (ID: 40604)",
+      "details": {
+        "error": "Заказ с номером сделки \"2313866\" уже существует (ID: 40604)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2314993_72.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2314993\" уже существует (ID: 40605)",
+      "details": {
+        "error": "Заказ с номером сделки \"2314993\" уже существует (ID: 40605)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2315163_83.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2315163\" уже существует (ID: 40606)",
+      "details": {
+        "error": "Заказ с номером сделки \"2315163\" уже существует (ID: 40606)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2315793_84.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2315793\" уже существует (ID: 40607)",
+      "details": {
+        "error": "Заказ с номером сделки \"2315793\" уже существует (ID: 40607)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2315908_4.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2315908\" уже существует (ID: 40608)",
+      "details": {
+        "error": "Заказ с номером сделки \"2315908\" уже существует (ID: 40608)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2316007_3.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2316007\" уже существует (ID: 40609)",
+      "details": {
+        "error": "Заказ с номером сделки \"2316007\" уже существует (ID: 40609)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2316041_21.xls",
+      "status_code": 500,
+      "success": false,
+      "error": "Ошибка импорта: UNIQUE constraint failed: orders.contractor_id, orders.item_number",
+      "details": {
+        "error": "Ошибка импорта: UNIQUE constraint failed: orders.contractor_id, orders.item_number",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2316508_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2316508\" уже существует (ID: 40610)",
+      "details": {
+        "error": "Заказ с номером сделки \"2316508\" уже существует (ID: 40610)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2317357_7.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2317357\" уже существует (ID: 40611)",
+      "details": {
+        "error": "Заказ с номером сделки \"2317357\" уже существует (ID: 40611)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2317368_19.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2317368\" уже существует (ID: 40612)",
+      "details": {
+        "error": "Заказ с номером сделки \"2317368\" уже существует (ID: 40612)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2317655_7.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2317655\" уже существует (ID: 40613)",
+      "details": {
+        "error": "Заказ с номером сделки \"2317655\" уже существует (ID: 40613)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2318213_7.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2318213\" уже существует (ID: 40614)",
+      "details": {
+        "error": "Заказ с номером сделки \"2318213\" уже существует (ID: 40614)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2319877_51.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2319877\" уже существует (ID: 40615)",
+      "details": {
+        "error": "Заказ с номером сделки \"2319877\" уже существует (ID: 40615)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2321531_1.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"Ирина\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "Ирина",
+          "name": "Ирина"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"Ирина\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2322472_10.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2322472\" уже существует (ID: 40616)",
+      "details": {
+        "error": "Заказ с номером сделки \"2322472\" уже существует (ID: 40616)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2323052_33.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2323052\" уже существует (ID: 40617)",
+      "details": {
+        "error": "Заказ с номером сделки \"2323052\" уже существует (ID: 40617)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2323193_4.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"gordoncorwin\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "gordoncorwin",
+          "name": "gordoncorwin"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"gordoncorwin\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2324370_23.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2324370\" уже существует (ID: 40618)",
+      "details": {
+        "error": "Заказ с номером сделки \"2324370\" уже существует (ID: 40618)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2328163_27.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2328163\" уже существует (ID: 40619)",
+      "details": {
+        "error": "Заказ с номером сделки \"2328163\" уже существует (ID: 40619)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2328422_12.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2328422\" уже существует (ID: 40620)",
+      "details": {
+        "error": "Заказ с номером сделки \"2328422\" уже существует (ID: 40620)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2329834_24.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2329834\" уже существует (ID: 40621)",
+      "details": {
+        "error": "Заказ с номером сделки \"2329834\" уже существует (ID: 40621)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2330840_86.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2330840\" уже существует (ID: 40622)",
+      "details": {
+        "error": "Заказ с номером сделки \"2330840\" уже существует (ID: 40622)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2330848_8.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2330848\" уже существует (ID: 40623)",
+      "details": {
+        "error": "Заказ с номером сделки \"2330848\" уже существует (ID: 40623)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2331659_87.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2331659\" уже существует (ID: 40624)",
+      "details": {
+        "error": "Заказ с номером сделки \"2331659\" уже существует (ID: 40624)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2331918_102.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2331918\" уже существует (ID: 40625)",
+      "details": {
+        "error": "Заказ с номером сделки \"2331918\" уже существует (ID: 40625)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2332057_6.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2332057\" уже существует (ID: 40626)",
+      "details": {
+        "error": "Заказ с номером сделки \"2332057\" уже существует (ID: 40626)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2332591_27.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"Макшанов Евгений\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "Макшанов Евгений",
+          "name": "Макшанов Евгений"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"Макшанов Евгений\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2332816_33.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2332816\" уже существует (ID: 40627)",
+      "details": {
+        "error": "Заказ с номером сделки \"2332816\" уже существует (ID: 40627)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2332881_57.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"Ерофеев Сергей Николаевич\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "Ерофеев Сергей Николаевич",
+          "name": "Ерофеев Сергей Николаевич"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"Ерофеев Сергей Николаевич\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2333038_89.xls",
+      "status_code": 500,
+      "success": false,
+      "error": "Ошибка импорта: UNIQUE constraint failed: orders.contractor_id, orders.item_number",
+      "details": {
+        "error": "Ошибка импорта: UNIQUE constraint failed: orders.contractor_id, orders.item_number",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2333461_1.xls",
+      "status_code": 200,
+      "success": true,
+      "details": {
+        "order_id": 40633,
+        "ucoin_order_id": "2333461",
+        "contractor_name": "IGOR1969",
+        "warnings": null
+      }
+    },
+    {
+      "file": "old_orders\\order-2333733_5.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Контрагент с никнеймом \"gordoncorwin\" не найден в базе",
+      "details": {
+        "contractor_data": {
+          "login": "gordoncorwin",
+          "name": "gordoncorwin"
+        },
+        "contractor_not_found": true,
+        "error": "Контрагент с никнеймом \"gordoncorwin\" не найден в базе",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2333748_30.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2333748\" уже существует (ID: 40628)",
+      "details": {
+        "error": "Заказ с номером сделки \"2333748\" уже существует (ID: 40628)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2333875_9.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2333875\" уже существует (ID: 40629)",
+      "details": {
+        "error": "Заказ с номером сделки \"2333875\" уже существует (ID: 40629)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2333899_22.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2333899\" уже существует (ID: 40630)",
+      "details": {
+        "error": "Заказ с номером сделки \"2333899\" уже существует (ID: 40630)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2335481_6.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2335481\" уже существует (ID: 40631)",
+      "details": {
+        "error": "Заказ с номером сделки \"2335481\" уже существует (ID: 40631)",
+        "success": false
+      }
+    },
+    {
+      "file": "old_orders\\order-2336237_6.xls",
+      "status_code": 400,
+      "success": false,
+      "error": "Заказ с номером сделки \"2336237\" уже существует (ID: 40632)",
+      "details": {
+        "error": "Заказ с номером сделки \"2336237\" уже существует (ID: 40632)",
+        "success": false
+      }
+    }
+  ],
+  "success_count": 1,
+  "error_count": 89
+}

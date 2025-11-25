@@ -1,0 +1,1401 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Blueprint для модуля личных финансов (аналог Family 13 Pro)
+"""
+from flask import Blueprint, render_template, jsonify, request, send_file
+from utils import get_db_connection, fix_encoding
+import datetime
+import os
+import json
+
+# Создаем Blueprint
+personal_finance_bp = Blueprint('personal_finance', __name__)
+
+@personal_finance_bp.route('/personal-finance')
+def personal_finance():
+    """Главная страница модуля личных финансов"""
+    return render_template('personal_finance.html')
+
+# ==================== ИНИЦИАЛИЗАЦИЯ БД ====================
+
+def init_personal_finance_db():
+    """Инициализация таблиц для модуля личных финансов"""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    
+    # Таблица типов счетов (группы)
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_account_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            icon TEXT,
+            color TEXT,
+            sort_order INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    
+    # Таблица счетов
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            group_id INTEGER,
+            account_type TEXT NOT NULL,
+            currency_code TEXT NOT NULL DEFAULT 'RUB',
+            initial_balance REAL DEFAULT 0,
+            current_balance REAL DEFAULT 0,
+            icon TEXT,
+            color TEXT,
+            is_closed INTEGER DEFAULT 0,
+            closed_at TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (group_id) REFERENCES personal_account_groups(id)
+        )
+    ''')
+    
+    # Таблица категорий (3 уровня)
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            parent_id INTEGER,
+            level INTEGER NOT NULL DEFAULT 1,
+            category_type TEXT NOT NULL,
+            icon TEXT,
+            color TEXT,
+            sort_order INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (parent_id) REFERENCES personal_categories(id)
+        )
+    ''')
+    
+    # Таблица контрагентов для личных финансов
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_contractors (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            sync_with_main INTEGER DEFAULT 0,
+            main_contractor_id INTEGER,
+            last_category_id INTEGER,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (main_contractor_id) REFERENCES contractors(id),
+            FOREIGN KEY (last_category_id) REFERENCES personal_categories(id)
+        )
+    ''')
+    
+    # Таблица транзакций
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL,
+            transaction_date TEXT NOT NULL,
+            transaction_type TEXT NOT NULL,
+            amount REAL NOT NULL,
+            currency_code TEXT NOT NULL DEFAULT 'RUB',
+            exchange_rate REAL DEFAULT 1.0,
+            category_id INTEGER,
+            contractor_id INTEGER,
+            comment TEXT,
+            is_recurring INTEGER DEFAULT 0,
+            recurring_pattern TEXT,
+            next_occurrence TEXT,
+            linked_order_id INTEGER,
+            linked_supply_id INTEGER,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (account_id) REFERENCES personal_accounts(id),
+            FOREIGN KEY (category_id) REFERENCES personal_categories(id),
+            FOREIGN KEY (contractor_id) REFERENCES personal_contractors(id)
+        )
+    ''')
+    
+    # Таблица файлов, прикрепленных к транзакциям
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_transaction_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            transaction_id INTEGER NOT NULL,
+            file_name TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            file_size INTEGER,
+            mime_type TEXT,
+            uploaded_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (transaction_id) REFERENCES personal_transactions(id) ON DELETE CASCADE
+        )
+    ''')
+    
+    # Таблица бюджетов
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_budgets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            budget_name TEXT NOT NULL,
+            budget_type TEXT NOT NULL,
+            period_start TEXT NOT NULL,
+            period_end TEXT NOT NULL,
+            is_active INTEGER DEFAULT 1,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    
+    # Таблица планов бюджета по категориям
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_budget_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            budget_id INTEGER NOT NULL,
+            category_id INTEGER NOT NULL,
+            planned_amount REAL NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (budget_id) REFERENCES personal_budgets(id),
+            FOREIGN KEY (category_id) REFERENCES personal_categories(id)
+        )
+    ''')
+    
+    # Таблица сохраненных отчетов
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_saved_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            report_name TEXT NOT NULL,
+            report_type TEXT NOT NULL,
+            parameters TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    
+    # Таблица событий календаря
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_calendar_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_date TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT,
+            transaction_id INTEGER,
+            reminder_date TEXT,
+            is_completed INTEGER DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (transaction_id) REFERENCES personal_transactions(id)
+        )
+    ''')
+    
+    # Таблица курсов валют
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_currency_rates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            currency_code TEXT NOT NULL,
+            rate_to_rub REAL NOT NULL,
+            rate_date TEXT NOT NULL,
+            source TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(currency_code, rate_date)
+        )
+    ''')
+    
+    # Таблица настраиваемых карточек на главной странице
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS personal_dashboard_cards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            card_name TEXT NOT NULL,
+            card_type TEXT NOT NULL,
+            card_config TEXT,
+            sort_order INTEGER DEFAULT 0,
+            is_visible INTEGER DEFAULT 1,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+    
+    # Вставляем стандартные группы счетов
+    cursor.execute('''
+        INSERT OR IGNORE INTO personal_account_groups (name, icon, color, sort_order) VALUES
+        ('Наличные', 'fa-wallet', '#28a745', 1),
+        ('Безналичные', 'fa-credit-card', '#007bff', 2),
+        ('Инвестиции', 'fa-chart-line', '#ffc107', 3),
+        ('Долги', 'fa-file-invoice-dollar', '#dc3545', 4)
+    ''')
+    
+    # Вставляем стандартные категории доходов
+    cursor.execute('''
+        INSERT OR IGNORE INTO personal_categories (name, parent_id, level, category_type, sort_order) VALUES
+        ('Доходы', NULL, 1, 'income', 1),
+        ('Банковские поступления', 1, 2, 'income', 1),
+        ('Дополнительный доход', 1, 2, 'income', 2),
+        ('Работа', 1, 2, 'income', 3)
+    ''')
+    
+    # Вставляем стандартные категории расходов
+    cursor.execute('''
+        INSERT OR IGNORE INTO personal_categories (name, parent_id, level, category_type, sort_order) VALUES
+        ('Расходы', NULL, 1, 'expense', 2),
+        ('Автомобиль', 2, 2, 'expense', 1),
+        ('Банковские платежи', 2, 2, 'expense', 2),
+        ('Государство', 2, 2, 'expense', 3),
+        ('Домашнее хозяйство', 2, 2, 'expense', 4),
+        ('Еда', 2, 2, 'expense', 5),
+        ('Коммунальные услуги', 2, 2, 'expense', 6),
+        ('Медицина', 2, 2, 'expense', 7),
+        ('Образование', 2, 2, 'expense', 8),
+        ('Развлечения', 2, 2, 'expense', 9),
+        ('Транспорт', 2, 2, 'expense', 10),
+        ('Перевод денег', 2, 2, 'expense', 11)
+    ''')
+    
+    # Вставляем базовые валюты
+    cursor.execute('''
+        INSERT OR IGNORE INTO personal_currency_rates (currency_code, rate_to_rub, rate_date, source) VALUES
+        ('RUB', 1.0, ?, 'manual'),
+        ('USD', 90.0, ?, 'manual'),
+        ('EUR', 100.0, ?, 'manual')
+    ''', (datetime.datetime.now().strftime('%Y-%m-%d'),) * 3)
+    
+    conn.commit()
+    conn.close()
+
+# ==================== API ДЛЯ СЧЕТОВ ====================
+
+@personal_finance_bp.route('/api/personal-finance/accounts/groups')
+def api_account_groups():
+    """Получить список групп счетов"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        groups = conn.execute('''
+            SELECT id, name, icon, color, sort_order
+            FROM personal_account_groups
+            ORDER BY sort_order, name
+        ''').fetchall()
+        
+        result = [dict(group) for group in groups]
+        conn.close()
+        return jsonify(result)
+    except Exception as e:
+        print(f"Ошибка api_account_groups: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/accounts')
+def api_accounts():
+    """Получить список всех счетов с группировкой"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        
+        # Получаем группы счетов
+        groups = conn.execute('''
+            SELECT id, name, icon, color, sort_order
+            FROM personal_account_groups
+            ORDER BY sort_order, name
+        ''').fetchall()
+        
+        # Получаем все счета
+        accounts = conn.execute('''
+            SELECT id, name, group_id, account_type, currency_code, 
+                   initial_balance, current_balance, icon, color, 
+                   is_closed, closed_at
+            FROM personal_accounts
+            WHERE is_closed = 0
+            ORDER BY group_id, name
+        ''').fetchall()
+        
+        # Группируем счета
+        result = []
+        for group in groups:
+            group_dict = {
+                'id': group['id'],
+                'name': group['name'],
+                'icon': group['icon'],
+                'color': group['color'],
+                'accounts': []
+            }
+            
+            group_total = 0
+            for account in accounts:
+                if account['group_id'] == group['id']:
+                    account_dict = dict(account)
+                    account_dict['balance'] = float(account['current_balance'] or 0)
+                    group_dict['accounts'].append(account_dict)
+                    group_total += account_dict['balance']
+            
+            group_dict['total'] = group_total
+            result.append(group_dict)
+        
+        # Добавляем закрытые счета отдельно
+        closed_accounts = conn.execute('''
+            SELECT id, name, group_id, account_type, currency_code,
+                   initial_balance, current_balance, icon, color,
+                   is_closed, closed_at
+            FROM personal_accounts
+            WHERE is_closed = 1
+            ORDER BY closed_at DESC, name
+        ''').fetchall()
+        
+        if closed_accounts:
+            result.append({
+                'id': None,
+                'name': 'Закрытые счета',
+                'icon': 'fa-archive',
+                'color': '#6c757d',
+                'accounts': [dict(acc) for acc in closed_accounts],
+                'total': 0
+            })
+        
+        conn.close()
+        return jsonify(result)
+    except Exception as e:
+        print(f"Ошибка api_accounts: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/accounts', methods=['POST'])
+def api_create_account():
+    """Создать новый счет"""
+    try:
+        data = request.get_json()
+        name = data.get('name', '').strip()
+        group_id = data.get('group_id')
+        account_type = data.get('account_type', 'cash')
+        currency_code = data.get('currency_code', 'RUB')
+        initial_balance = float(data.get('initial_balance', 0))
+        icon = data.get('icon', '')
+        color = data.get('color', '#007bff')
+        
+        if not name:
+            return jsonify({'error': 'Название счета обязательно'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            INSERT INTO personal_accounts 
+            (name, group_id, account_type, currency_code, initial_balance, 
+             current_balance, icon, color)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (name, group_id, account_type, currency_code, initial_balance,
+              initial_balance, icon, color))
+        
+        account_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True, 'id': account_id})
+    except Exception as e:
+        print(f"Ошибка api_create_account: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/accounts/<int:account_id>', methods=['PUT'])
+def api_update_account(account_id):
+    """Обновить счет"""
+    try:
+        data = request.get_json()
+        name = data.get('name', '').strip()
+        group_id = data.get('group_id')
+        account_type = data.get('account_type')
+        currency_code = data.get('currency_code')
+        icon = data.get('icon')
+        color = data.get('color')
+        is_closed = data.get('is_closed', 0)
+        
+        if not name:
+            return jsonify({'error': 'Название счета обязательно'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        closed_at = None
+        if is_closed:
+            closed_at = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        
+        cursor.execute('''
+            UPDATE personal_accounts
+            SET name = ?, group_id = ?, account_type = ?, currency_code = ?,
+                icon = ?, color = ?, is_closed = ?, closed_at = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (name, group_id, account_type, currency_code, icon, color,
+              is_closed, closed_at, account_id))
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+    except Exception as e:
+        print(f"Ошибка api_update_account: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/accounts/<int:account_id>', methods=['DELETE'])
+def api_delete_account(account_id):
+    """Удалить счет (только если нет транзакций)"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Проверяем наличие транзакций
+        transactions = cursor.execute('''
+            SELECT COUNT(*) as count FROM personal_transactions WHERE account_id = ?
+        ''', (account_id,)).fetchone()
+        
+        if transactions['count'] > 0:
+            return jsonify({'error': 'Нельзя удалить счет с транзакциями. Закройте счет вместо удаления.'}), 400
+        
+        cursor.execute('DELETE FROM personal_accounts WHERE id = ?', (account_id,))
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+    except Exception as e:
+        print(f"Ошибка api_delete_account: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/accounts/<int:account_id>/fix-balance', methods=['POST'])
+def api_fix_account_balance(account_id):
+    """Фиксация остатка на счете"""
+    try:
+        data = request.get_json()
+        new_balance = float(data.get('balance', 0))
+        comment = data.get('comment', '').strip()
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем текущий баланс
+        account = cursor.execute('''
+            SELECT current_balance, currency_code FROM personal_accounts WHERE id = ?
+        ''', (account_id,)).fetchone()
+        
+        if not account:
+            return jsonify({'error': 'Счет не найден'}), 404
+        
+        current_balance = float(account['current_balance'] or 0)
+        difference = new_balance - current_balance
+        
+        # Обновляем баланс счета
+        cursor.execute('''
+            UPDATE personal_accounts
+            SET current_balance = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (new_balance, account_id))
+        
+        # Создаем транзакцию фиксации остатка
+        if difference != 0:
+            transaction_type = 'income' if difference > 0 else 'expense'
+            cursor.execute('''
+                INSERT INTO personal_transactions
+                (account_id, transaction_date, transaction_type, amount, 
+                 currency_code, comment, category_id)
+                VALUES (?, ?, ?, ?, ?, ?, NULL)
+            ''', (account_id, 
+                  datetime.datetime.now().strftime('%Y-%m-%d'),
+                  transaction_type,
+                  abs(difference),
+                  account['currency_code'],
+                  f'Фиксация остатка. {comment}' if comment else 'Фиксация остатка'))
+        
+        # Пересчитываем баланс счета на основе всех транзакций
+        recalculate_account_balance(account_id, cursor)
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+    except Exception as e:
+        print(f"Ошибка api_fix_account_balance: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+def recalculate_account_balance(account_id, cursor):
+    """Пересчитывает баланс счета на основе всех транзакций"""
+    # Получаем начальный баланс
+    account = cursor.execute('''
+        SELECT initial_balance FROM personal_accounts WHERE id = ?
+    ''', (account_id,)).fetchone()
+    
+    initial_balance = float(account['initial_balance'] or 0)
+    
+    # Суммируем все транзакции
+    transactions = cursor.execute('''
+        SELECT transaction_type, amount, exchange_rate, currency_code
+        FROM personal_transactions
+        WHERE account_id = ?
+        ORDER BY transaction_date, id
+    ''', (account_id,)).fetchall()
+    
+    balance = initial_balance
+    for trans in transactions:
+        amount = float(trans['amount'] or 0)
+        rate = float(trans['exchange_rate'] or 1.0)
+        # Если валюта транзакции отличается от валюты счета, конвертируем
+        # Пока упрощенно - считаем что валюта совпадает
+        if trans['transaction_type'] == 'income':
+            balance += amount * rate
+        else:
+            balance -= amount * rate
+    
+    # Обновляем баланс счета
+    cursor.execute('''
+        UPDATE personal_accounts
+        SET current_balance = ?
+        WHERE id = ?
+    ''', (balance, account_id))
+
+@personal_finance_bp.route('/api/personal-finance/accounts/transfer', methods=['POST'])
+def api_transfer_money():
+    """Перевод денег между счетами"""
+    try:
+        data = request.get_json()
+        from_account_id = data.get('from_account_id')
+        to_account_id = data.get('to_account_id')
+        amount = float(data.get('amount', 0))
+        currency_code = data.get('currency_code', 'RUB')
+        exchange_rate = float(data.get('exchange_rate', 1.0))
+        comment = data.get('comment', '').strip()
+        transaction_date = data.get('transaction_date', datetime.datetime.now().strftime('%Y-%m-%d'))
+        
+        if not from_account_id or not to_account_id:
+            return jsonify({'error': 'Необходимо указать счета отправителя и получателя'}), 400
+        
+        if amount <= 0:
+            return jsonify({'error': 'Сумма должна быть больше нуля'}), 400
+        
+        if from_account_id == to_account_id:
+            return jsonify({'error': 'Нельзя переводить деньги на тот же счет'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Проверяем наличие счетов
+        from_account = cursor.execute('''
+            SELECT id, currency_code, current_balance FROM personal_accounts WHERE id = ?
+        ''', (from_account_id,)).fetchone()
+        
+        to_account = cursor.execute('''
+            SELECT id, currency_code FROM personal_accounts WHERE id = ?
+        ''', (to_account_id,)).fetchone()
+        
+        if not from_account or not to_account:
+            return jsonify({'error': 'Один из счетов не найден'}), 404
+        
+        # Создаем транзакцию списания
+        cursor.execute('''
+            INSERT INTO personal_transactions
+            (account_id, transaction_date, transaction_type, amount, 
+             currency_code, exchange_rate, comment, category_id)
+            VALUES (?, ?, 'expense', ?, ?, ?, ?, NULL)
+        ''', (from_account_id, transaction_date, amount, currency_code, 
+              exchange_rate, f'Перевод на счет. {comment}' if comment else 'Перевод на счет'))
+        
+        # Создаем транзакцию зачисления
+        cursor.execute('''
+            INSERT INTO personal_transactions
+            (account_id, transaction_date, transaction_type, amount,
+             currency_code, exchange_rate, comment, category_id)
+            VALUES (?, ?, 'income', ?, ?, ?, ?, NULL)
+        ''', (to_account_id, transaction_date, amount, currency_code,
+              exchange_rate, f'Перевод со счета. {comment}' if comment else 'Перевод со счета'))
+        
+        # Пересчитываем балансы обоих счетов
+        recalculate_account_balance(from_account_id, cursor)
+        recalculate_account_balance(to_account_id, cursor)
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+    except Exception as e:
+        print(f"Ошибка api_transfer_money: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+# ==================== API ДЛЯ ТРАНЗАКЦИЙ ====================
+
+@personal_finance_bp.route('/api/personal-finance/transactions')
+def api_transactions():
+    """Получить список транзакций с фильтрацией"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        
+        account_id = request.args.get('account_id', type=int)
+        category_id = request.args.get('category_id', type=int)
+        contractor_id = request.args.get('contractor_id', type=int)
+        transaction_type = request.args.get('transaction_type')
+        date_from = request.args.get('date_from')
+        date_to = request.args.get('date_to')
+        min_amount = request.args.get('min_amount', type=float)
+        max_amount = request.args.get('max_amount', type=float)
+        
+        query = '''
+            SELECT t.id, t.account_id, t.transaction_date, t.transaction_type,
+                   t.amount, t.currency_code, t.exchange_rate, t.comment,
+                   t.category_id, t.contractor_id, t.is_recurring,
+                   a.name as account_name, a.currency_code as account_currency,
+                   c.name as category_name, c.category_type,
+                   pc.name as contractor_name
+            FROM personal_transactions t
+            LEFT JOIN personal_accounts a ON t.account_id = a.id
+            LEFT JOIN personal_categories c ON t.category_id = c.id
+            LEFT JOIN personal_contractors pc ON t.contractor_id = pc.id
+            WHERE 1=1
+        '''
+        params = []
+        
+        if account_id:
+            query += ' AND t.account_id = ?'
+            params.append(account_id)
+        if category_id:
+            query += ' AND t.category_id = ?'
+            params.append(category_id)
+        if contractor_id:
+            query += ' AND t.contractor_id = ?'
+            params.append(contractor_id)
+        if transaction_type:
+            query += ' AND t.transaction_type = ?'
+            params.append(transaction_type)
+        if date_from:
+            query += ' AND t.transaction_date >= ?'
+            params.append(date_from)
+        if date_to:
+            query += ' AND t.transaction_date <= ?'
+            params.append(date_to)
+        if min_amount is not None:
+            query += ' AND t.amount >= ?'
+            params.append(min_amount)
+        if max_amount is not None:
+            query += ' AND t.amount <= ?'
+            params.append(max_amount)
+        
+        query += ' ORDER BY t.transaction_date DESC, t.id DESC'
+        
+        transactions = conn.execute(query, params).fetchall()
+        
+        # Вычисляем остаток для каждой транзакции
+        result = []
+        balance = 0
+        for trans in reversed(transactions):  # Идем в обратном порядке для расчета баланса
+            amount = float(trans['amount'] or 0)
+            rate = float(trans['exchange_rate'] or 1.0)
+            
+            if trans['transaction_type'] == 'income':
+                balance += amount * rate
+            else:
+                balance -= amount * rate
+            
+            trans_dict = dict(trans)
+            trans_dict['amount'] = float(trans['amount'] or 0)
+            trans_dict['balance'] = balance
+            result.append(trans_dict)
+        
+        result.reverse()  # Возвращаем в правильном порядке
+        conn.close()
+        return jsonify(result)
+    except Exception as e:
+        print(f"Ошибка api_transactions: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/transactions', methods=['POST'])
+def api_create_transaction():
+    """Создать новую транзакцию"""
+    try:
+        data = request.get_json()
+        account_id = data.get('account_id')
+        transaction_date = data.get('transaction_date', datetime.datetime.now().strftime('%Y-%m-%d'))
+        transaction_type = data.get('transaction_type')
+        amount = float(data.get('amount', 0))
+        currency_code = data.get('currency_code', 'RUB')
+        exchange_rate = float(data.get('exchange_rate', 1.0))
+        category_id = data.get('category_id')
+        contractor_id = data.get('contractor_id')
+        comment = data.get('comment', '').strip()
+        is_recurring = data.get('is_recurring', 0)
+        recurring_pattern = data.get('recurring_pattern')
+        linked_order_id = data.get('linked_order_id')
+        linked_supply_id = data.get('linked_supply_id')
+        
+        if not account_id:
+            return jsonify({'error': 'Необходимо указать счет'}), 400
+        if not transaction_type:
+            return jsonify({'error': 'Необходимо указать тип транзакции'}), 400
+        if amount <= 0:
+            return jsonify({'error': 'Сумма должна быть больше нуля'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Проверяем наличие счета
+        account = cursor.execute('''
+            SELECT id, currency_code FROM personal_accounts WHERE id = ?
+        ''', (account_id,)).fetchone()
+        
+        if not account:
+            return jsonify({'error': 'Счет не найден'}), 404
+        
+        # Если указан контрагент, обновляем последнюю категорию для автоподстановки
+        if contractor_id:
+            cursor.execute('''
+                UPDATE personal_contractors
+                SET last_category_id = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            ''', (category_id, contractor_id))
+        
+        # Создаем транзакцию
+        cursor.execute('''
+            INSERT INTO personal_transactions
+            (account_id, transaction_date, transaction_type, amount,
+             currency_code, exchange_rate, category_id, contractor_id,
+             comment, is_recurring, recurring_pattern, linked_order_id, linked_supply_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (account_id, transaction_date, transaction_type, amount,
+              currency_code, exchange_rate, category_id, contractor_id,
+              comment, is_recurring, recurring_pattern, linked_order_id, linked_supply_id))
+        
+        transaction_id = cursor.lastrowid
+        
+        # Пересчитываем баланс счета
+        recalculate_account_balance(account_id, cursor)
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True, 'id': transaction_id})
+    except Exception as e:
+        print(f"Ошибка api_create_transaction: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/transactions/<int:transaction_id>', methods=['PUT'])
+def api_update_transaction(transaction_id):
+    """Обновить транзакцию"""
+    try:
+        data = request.get_json()
+        account_id = data.get('account_id')
+        transaction_date = data.get('transaction_date')
+        transaction_type = data.get('transaction_type')
+        amount = data.get('amount')
+        currency_code = data.get('currency_code')
+        exchange_rate = data.get('exchange_rate')
+        category_id = data.get('category_id')
+        contractor_id = data.get('contractor_id')
+        comment = data.get('comment')
+        
+        if amount is not None and amount <= 0:
+            return jsonify({'error': 'Сумма должна быть больше нуля'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем старую транзакцию для пересчета баланса
+        old_transaction = cursor.execute('''
+            SELECT account_id FROM personal_transactions WHERE id = ?
+        ''', (transaction_id,)).fetchone()
+        
+        if not old_transaction:
+            return jsonify({'error': 'Транзакция не найдена'}), 404
+        
+        old_account_id = old_transaction['account_id']
+        
+        # Обновляем транзакцию
+        update_fields = []
+        update_params = []
+        
+        if account_id is not None:
+            update_fields.append('account_id = ?')
+            update_params.append(account_id)
+        if transaction_date:
+            update_fields.append('transaction_date = ?')
+            update_params.append(transaction_date)
+        if transaction_type:
+            update_fields.append('transaction_type = ?')
+            update_params.append(transaction_type)
+        if amount is not None:
+            update_fields.append('amount = ?')
+            update_params.append(amount)
+        if currency_code:
+            update_fields.append('currency_code = ?')
+            update_params.append(currency_code)
+        if exchange_rate is not None:
+            update_fields.append('exchange_rate = ?')
+            update_params.append(exchange_rate)
+        if category_id is not None:
+            update_fields.append('category_id = ?')
+            update_params.append(category_id)
+        if contractor_id is not None:
+            update_fields.append('contractor_id = ?')
+            update_params.append(contractor_id)
+        if comment is not None:
+            update_fields.append('comment = ?')
+            update_params.append(comment)
+        
+        update_fields.append('updated_at = CURRENT_TIMESTAMP')
+        update_params.append(transaction_id)
+        
+        cursor.execute(f'''
+            UPDATE personal_transactions
+            SET {', '.join(update_fields)}
+            WHERE id = ?
+        ''', update_params)
+        
+        # Пересчитываем балансы старых и новых счетов
+        recalculate_account_balance(old_account_id, cursor)
+        if account_id and account_id != old_account_id:
+            recalculate_account_balance(account_id, cursor)
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+    except Exception as e:
+        print(f"Ошибка api_update_transaction: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/transactions/<int:transaction_id>', methods=['DELETE'])
+def api_delete_transaction(transaction_id):
+    """Удалить транзакцию"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем информацию о транзакции
+        transaction = cursor.execute('''
+            SELECT account_id FROM personal_transactions WHERE id = ?
+        ''', (transaction_id,)).fetchone()
+        
+        if not transaction:
+            return jsonify({'error': 'Транзакция не найдена'}), 404
+        
+        account_id = transaction['account_id']
+        
+        # Удаляем транзакцию
+        cursor.execute('DELETE FROM personal_transactions WHERE id = ?', (transaction_id,))
+        
+        # Пересчитываем баланс счета
+        recalculate_account_balance(account_id, cursor)
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+    except Exception as e:
+        print(f"Ошибка api_delete_transaction: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+# ==================== API ДЛЯ КАТЕГОРИЙ ====================
+
+@personal_finance_bp.route('/api/personal-finance/categories')
+def api_categories():
+    """Получить список категорий с иерархией (3 уровня)"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        
+        category_type = request.args.get('type')  # income или expense
+        
+        query = '''
+            SELECT id, name, parent_id, level, category_type, icon, color, sort_order
+            FROM personal_categories
+            WHERE 1=1
+        '''
+        params = []
+        
+        if category_type:
+            query += ' AND category_type = ?'
+            params.append(category_type)
+        
+        query += ' ORDER BY category_type, sort_order, name'
+        
+        categories = conn.execute(query, params).fetchall()
+        
+        # Строим иерархию
+        result = []
+        categories_dict = {}
+        
+        # Сначала создаем словарь всех категорий
+        for cat in categories:
+            categories_dict[cat['id']] = {
+                'id': cat['id'],
+                'name': cat['name'],
+                'parent_id': cat['parent_id'],
+                'level': cat['level'],
+                'category_type': cat['category_type'],
+                'icon': cat['icon'],
+                'color': cat['color'],
+                'sort_order': cat['sort_order'],
+                'children': []
+            }
+        
+        # Строим дерево
+        for cat_id, cat_data in categories_dict.items():
+            if cat_data['parent_id'] is None:
+                result.append(cat_data)
+            else:
+                parent = categories_dict.get(cat_data['parent_id'])
+                if parent:
+                    parent['children'].append(cat_data)
+        
+        conn.close()
+        return jsonify(result)
+    except Exception as e:
+        print(f"Ошибка api_categories: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/categories', methods=['POST'])
+def api_create_category():
+    """Создать новую категорию"""
+    try:
+        data = request.get_json()
+        name = data.get('name', '').strip()
+        parent_id = data.get('parent_id')
+        category_type = data.get('category_type', 'expense')
+        icon = data.get('icon', '')
+        color = data.get('color', '#007bff')
+        
+        if not name:
+            return jsonify({'error': 'Название категории обязательно'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Определяем уровень категории
+        level = 1
+        if parent_id:
+            parent = cursor.execute('''
+                SELECT level FROM personal_categories WHERE id = ?
+            ''', (parent_id,)).fetchone()
+            if parent:
+                level = parent['level'] + 1
+                if level > 3:
+                    return jsonify({'error': 'Максимальный уровень вложенности - 3'}), 400
+        
+        cursor.execute('''
+            INSERT INTO personal_categories
+            (name, parent_id, level, category_type, icon, color)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (name, parent_id, level, category_type, icon, color))
+        
+        category_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True, 'id': category_id})
+    except Exception as e:
+        print(f"Ошибка api_create_category: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/categories/<int:category_id>', methods=['PUT'])
+def api_update_category(category_id):
+    """Обновить категорию"""
+    try:
+        data = request.get_json()
+        name = data.get('name', '').strip()
+        parent_id = data.get('parent_id')
+        icon = data.get('icon')
+        color = data.get('color')
+        
+        if not name:
+            return jsonify({'error': 'Название категории обязательно'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Если меняется parent_id, нужно пересчитать уровень
+        level = None
+        if parent_id is not None:
+            parent = cursor.execute('''
+                SELECT level FROM personal_categories WHERE id = ?
+            ''', (parent_id,)).fetchone()
+            if parent:
+                level = parent['level'] + 1
+                if level > 3:
+                    return jsonify({'error': 'Максимальный уровень вложенности - 3'}), 400
+        
+        update_fields = ['name = ?']
+        update_params = [name]
+        
+        if parent_id is not None:
+            update_fields.append('parent_id = ?')
+            update_params.append(parent_id)
+        if level is not None:
+            update_fields.append('level = ?')
+            update_params.append(level)
+        if icon is not None:
+            update_fields.append('icon = ?')
+            update_params.append(icon)
+        if color is not None:
+            update_fields.append('color = ?')
+            update_params.append(color)
+        
+        update_params.append(category_id)
+        
+        cursor.execute(f'''
+            UPDATE personal_categories
+            SET {', '.join(update_fields)}
+            WHERE id = ?
+        ''', update_params)
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+    except Exception as e:
+        print(f"Ошибка api_update_category: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/categories/<int:category_id>', methods=['DELETE'])
+def api_delete_category(category_id):
+    """Удалить категорию (только если нет транзакций и подкатегорий)"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Проверяем наличие подкатегорий
+        children = cursor.execute('''
+            SELECT COUNT(*) as count FROM personal_categories WHERE parent_id = ?
+        ''', (category_id,)).fetchone()
+        
+        if children['count'] > 0:
+            return jsonify({'error': 'Нельзя удалить категорию с подкатегориями'}), 400
+        
+        # Проверяем наличие транзакций
+        transactions = cursor.execute('''
+            SELECT COUNT(*) as count FROM personal_transactions WHERE category_id = ?
+        ''', (category_id,)).fetchone()
+        
+        if transactions['count'] > 0:
+            return jsonify({'error': 'Нельзя удалить категорию с транзакциями'}), 400
+        
+        cursor.execute('DELETE FROM personal_categories WHERE id = ?', (category_id,))
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+    except Exception as e:
+        print(f"Ошибка api_delete_category: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+# ==================== API ДЛЯ КОНТРАГЕНТОВ ====================
+
+@personal_finance_bp.route('/api/personal-finance/contractors')
+def api_contractors():
+    """Получить список контрагентов для личных финансов"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        
+        contractors = conn.execute('''
+            SELECT pc.id, pc.name, pc.sync_with_main, pc.main_contractor_id,
+                   pc.last_category_id, c.name as main_contractor_name,
+                   cat.name as last_category_name
+            FROM personal_contractors pc
+            LEFT JOIN contractors c ON pc.main_contractor_id = c.id
+            LEFT JOIN personal_categories cat ON pc.last_category_id = cat.id
+            ORDER BY pc.name
+        ''').fetchall()
+        
+        result = [dict(contractor) for contractor in contractors]
+        conn.close()
+        return jsonify(result)
+    except Exception as e:
+        print(f"Ошибка api_contractors: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/contractors', methods=['POST'])
+def api_create_contractor():
+    """Создать нового контрагента"""
+    try:
+        data = request.get_json()
+        name = data.get('name', '').strip()
+        sync_with_main = data.get('sync_with_main', 0)
+        main_contractor_id = data.get('main_contractor_id')
+        
+        if not name:
+            return jsonify({'error': 'Название контрагента обязательно'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            INSERT INTO personal_contractors
+            (name, sync_with_main, main_contractor_id)
+            VALUES (?, ?, ?)
+        ''', (name, sync_with_main, main_contractor_id))
+        
+        contractor_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True, 'id': contractor_id})
+    except Exception as e:
+        print(f"Ошибка api_create_contractor: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/contractors/<int:contractor_id>/last-category')
+def api_get_contractor_last_category(contractor_id):
+    """Получить последнюю категорию контрагента для автоподстановки"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        
+        contractor = conn.execute('''
+            SELECT last_category_id FROM personal_contractors WHERE id = ?
+        ''', (contractor_id,)).fetchone()
+        
+        if not contractor:
+            return jsonify({'error': 'Контрагент не найден'}), 404
+        
+        category_id = contractor['last_category_id']
+        conn.close()
+        
+        return jsonify({'category_id': category_id})
+    except Exception as e:
+        print(f"Ошибка api_get_contractor_last_category: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+# ==================== API ДЛЯ БЮДЖЕТОВ ====================
+
+@personal_finance_bp.route('/api/personal-finance/budgets')
+def api_budgets():
+    """Получить список бюджетов"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        
+        budgets = conn.execute('''
+            SELECT id, budget_name, budget_type, period_start, period_end, is_active
+            FROM personal_budgets
+            ORDER BY period_start DESC
+        ''').fetchall()
+        
+        result = [dict(budget) for budget in budgets]
+        conn.close()
+        return jsonify(result)
+    except Exception as e:
+        print(f"Ошибка api_budgets: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/budgets/active')
+def api_active_budget():
+    """Получить активный бюджет"""
+    try:
+        init_personal_finance_db()
+        conn = get_db_connection()
+        
+        budget = conn.execute('''
+            SELECT id, budget_name, budget_type, period_start, period_end
+            FROM personal_budgets
+            WHERE is_active = 1
+            ORDER BY period_start DESC
+            LIMIT 1
+        ''').fetchone()
+        
+        if not budget:
+            conn.close()
+            return jsonify(None)
+        
+        # Получаем планы по категориям
+        items = conn.execute('''
+            SELECT bi.id, bi.category_id, bi.planned_amount,
+                   c.name as category_name, c.category_type, c.parent_id, c.level
+            FROM personal_budget_items bi
+            JOIN personal_categories c ON bi.category_id = c.id
+            WHERE bi.budget_id = ?
+            ORDER BY c.category_type, c.sort_order, c.name
+        ''', (budget['id'],)).fetchall()
+        
+        # Вычисляем фактические суммы
+        for item in items:
+            category_id = item['category_id']
+            # Суммируем транзакции по категории за период бюджета
+            actual = conn.execute('''
+                SELECT COALESCE(SUM(
+                    CASE WHEN t.transaction_type = 'income' THEN t.amount * t.exchange_rate
+                         ELSE -t.amount * t.exchange_rate END
+                ), 0) as actual
+                FROM personal_transactions t
+                WHERE t.category_id = ? 
+                  AND t.transaction_date >= ?
+                  AND t.transaction_date <= ?
+            ''', (category_id, budget['period_start'], budget['period_end'])).fetchone()
+            
+            item['actual_amount'] = float(actual['actual'] or 0)
+            item['planned_amount'] = float(item['planned_amount'] or 0)
+            item['difference'] = item['actual_amount'] - item['planned_amount']
+        
+        budget_dict = dict(budget)
+        budget_dict['items'] = [dict(item) for item in items]
+        conn.close()
+        
+        return jsonify(budget_dict)
+    except Exception as e:
+        print(f"Ошибка api_active_budget: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/budgets', methods=['POST'])
+def api_create_budget():
+    """Создать новый бюджет"""
+    try:
+        data = request.get_json()
+        budget_name = data.get('budget_name', '').strip()
+        budget_type = data.get('budget_type', 'month')  # month или year
+        period_start = data.get('period_start')
+        period_end = data.get('period_end')
+        items = data.get('items', [])  # Список категорий с планами
+        
+        if not budget_name:
+            return jsonify({'error': 'Название бюджета обязательно'}), 400
+        if not period_start or not period_end:
+            return jsonify({'error': 'Необходимо указать период'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Деактивируем все предыдущие бюджеты
+        cursor.execute('''
+            UPDATE personal_budgets SET is_active = 0
+        ''')
+        
+        # Создаем новый бюджет
+        cursor.execute('''
+            INSERT INTO personal_budgets
+            (budget_name, budget_type, period_start, period_end, is_active)
+            VALUES (?, ?, ?, ?, 1)
+        ''', (budget_name, budget_type, period_start, period_end))
+        
+        budget_id = cursor.lastrowid
+        
+        # Добавляем планы по категориям
+        for item in items:
+            category_id = item.get('category_id')
+            planned_amount = float(item.get('planned_amount', 0))
+            
+            if category_id and planned_amount > 0:
+                cursor.execute('''
+                    INSERT INTO personal_budget_items
+                    (budget_id, category_id, planned_amount)
+                    VALUES (?, ?, ?)
+                ''', (budget_id, category_id, planned_amount))
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True, 'id': budget_id})
+    except Exception as e:
+        print(f"Ошибка api_create_budget: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@personal_finance_bp.route('/api/personal-finance/budgets/<int:budget_id>/copy', methods=['POST'])
+def api_copy_budget(budget_id):
+    """Копировать бюджет"""
+    try:
+        data = request.get_json()
+        new_period_start = data.get('period_start')
+        new_period_end = data.get('period_end')
+        new_budget_name = data.get('budget_name', '').strip()
+        
+        if not new_period_start or not new_period_end:
+            return jsonify({'error': 'Необходимо указать новый период'}), 400
+        
+        init_personal_finance_db()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем старый бюджет
+        old_budget = cursor.execute('''
+            SELECT budget_name, budget_type, period_start, period_end
+            FROM personal_budgets WHERE id = ?
+        ''', (budget_id,)).fetchone()
+        
+        if not old_budget:
+            return jsonify({'error': 'Бюджет не найден'}), 404
+        
+        # Получаем планы старого бюджета
+        old_items = cursor.execute('''
+            SELECT category_id, planned_amount
+            FROM personal_budget_items
+            WHERE budget_id = ?
+        ''', (budget_id,)).fetchall()
+        
+        # Деактивируем все бюджеты
+        cursor.execute('UPDATE personal_budgets SET is_active = 0')
+        
+        # Создаем новый бюджет
+        budget_name = new_budget_name or f"{old_budget['budget_name']} (копия)"
+        cursor.execute('''
+            INSERT INTO personal_budgets
+            (budget_name, budget_type, period_start, period_end, is_active)
+            VALUES (?, ?, ?, ?, 1)
+        ''', (budget_name, old_budget['budget_type'], new_period_start, new_period_end))
+        
+        new_budget_id = cursor.lastrowid
+        
+        # Копируем планы
+        for item in old_items:
+            cursor.execute('''
+                INSERT INTO personal_budget_items
+                (budget_id, category_id, planned_amount)
+                VALUES (?, ?, ?)
+            ''', (new_budget_id, item['category_id'], item['planned_amount']))
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True, 'id': new_budget_id})
+    except Exception as e:
+        print(f"Ошибка api_copy_budget: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+

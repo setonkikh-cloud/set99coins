@@ -1,0 +1,3941 @@
+{% extends "layout.html" %}
+
+{% block title %}Дашборд - SET99 CoinsTrade{% endblock %}
+
+{% block nav_dashboard_active %}active{% endblock %}
+
+{% block style_extra %}
+        <!-- CSS для отслеживания отправлений -->
+        <link href="{{ url_for('static', filename='css/tracking.css') }}" rel="stylesheet">
+        
+        .right-panel {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* Табло уведомлений */
+        .notifications-panel {
+            height: 100px;
+            background: linear-gradient(135deg, #17a2b8 0%, #138496 100%);
+            color: white;
+            padding: 15px 20px;
+            display: flex;
+            align-items: center;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            flex-shrink: 0;
+        }
+
+        .notifications-content {
+            display: flex;
+            align-items: center;
+            width: 100%;
+        }
+
+        .notifications-icon {
+            font-size: 2rem;
+            margin-right: 15px;
+            position: relative;
+            transition: color 0.3s ease;
+        }
+
+        /* Анимация мигания колокольчика при наличии новых уведомлений */
+        .notifications-icon.has-new {
+            color: #ff4444;
+            animation: bellRing 1.5s infinite;
+        }
+
+        @keyframes bellRing {
+            0%, 100% { 
+                transform: rotate(0deg);
+                color: #ff4444;
+            }
+            10%, 30% { 
+                transform: rotate(-10deg);
+                color: #ff0000;
+            }
+            20%, 40% { 
+                transform: rotate(10deg);
+                color: #ff6666;
+            }
+            50% { 
+                transform: rotate(0deg);
+                color: #ff4444;
+            }
+        }
+
+        /* Красный бейдж с числом уведомлений */
+        .notification-badge {
+            position: absolute;
+            top: -8px;
+            right: -8px;
+            background: #dc3545;
+            color: white;
+            border-radius: 50%;
+            width: 24px;
+            height: 24px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.75rem;
+            font-weight: bold;
+            border: 2px solid white;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+            animation: badgePulse 2s infinite;
+        }
+
+        @keyframes badgePulse {
+            0%, 100% { 
+                transform: scale(1);
+                box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+            }
+            50% { 
+                transform: scale(1.15);
+                box-shadow: 0 4px 8px rgba(220, 53, 69, 0.5);
+            }
+        }
+
+        .notification-badge.hidden {
+            display: none;
+        }
+
+        .notifications-text {
+            flex: 1;
+        }
+
+        .notifications-text h5 {
+            margin: 0 0 5px 0;
+            font-weight: 600;
+        }
+
+        .notifications-text p {
+            margin: 0;
+            opacity: 0.9;
+            font-size: 0.9rem;
+        }
+
+        .notifications-more-link {
+            cursor: pointer;
+            text-decoration: underline;
+            font-weight: bold;
+            opacity: 0.95;
+            transition: opacity 0.2s;
+        }
+
+        .notifications-more-link:hover {
+            opacity: 1;
+            text-decoration: underline;
+        }
+
+        .notifications-actions {
+            display: flex;
+            gap: 10px;
+        }
+
+        .notifications-actions .btn {
+            background-color: rgba(255,255,255,0.2);
+            border: 1px solid rgba(255,255,255,0.3);
+            color: white;
+            padding: 5px 15px;
+            font-size: 0.8rem;
+        }
+
+        .notifications-actions .btn:hover {
+            background-color: rgba(255,255,255,0.3);
+            color: white;
+        }
+
+        /* Раскрывающаяся панель уведомлений */
+        .notifications-expanded {
+            background: white;
+            border: 1px solid #dee2e6;
+            border-top: none;
+            border-radius: 0 0 10px 10px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+            max-height: 500px;
+            overflow-y: auto;
+            display: none;
+            padding: 15px;
+        }
+
+        .notifications-expanded.show {
+            display: block;
+        }
+
+        .notifications-expanded .notification-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: start;
+            padding: 12px;
+            border-bottom: 1px solid #e9ecef;
+            transition: opacity 0.3s, transform 0.3s;
+        }
+
+        .notifications-expanded .notification-item:last-child {
+            border-bottom: none;
+        }
+
+        .notifications-expanded .notification-item.hiding {
+            opacity: 0;
+            transform: translateX(-20px);
+        }
+
+        .notifications-expanded .notification-content {
+            flex: 1;
+            padding-right: 15px;
+        }
+
+        .notifications-expanded .notification-content h6 {
+            margin: 0 0 5px 0;
+            font-size: 0.95rem;
+            color: #212529;
+        }
+
+        .notifications-expanded .notification-content small {
+            color: #6c757d;
+            font-size: 0.85rem;
+        }
+
+        .notifications-expanded .notification-actions {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+        }
+
+        .notifications-expanded .notification-actions .btn {
+            padding: 4px 10px;
+            font-size: 0.85rem;
+            white-space: nowrap;
+        }
+
+        .notifications-expanded .empty-state {
+            text-align: center;
+            padding: 30px;
+            color: #6c757d;
+        }
+
+        /* Основной контент */
+        .main-content {
+            flex: 1;
+            display: flex;
+            padding: 20px;
+            gap: 20px;
+            overflow: hidden;
+            min-height: 0;
+        }
+
+        /* Центральная область */
+        .center-area {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            overflow: hidden;
+        }
+
+        /* Панель инструментов */
+        .tools-panel {
+            background: white;
+            border-radius: 10px;
+            padding: 15px;
+            margin-bottom: 20px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        .tools-row {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            flex-wrap: wrap;
+        }
+
+        .search-group {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex: 1;
+            min-width: 300px;
+        }
+
+        .search-group input {
+            flex: 1;
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 5px;
+            font-size: 0.9rem;
+        }
+
+        .btn-group-custom {
+            display: flex;
+            gap: 10px;
+        }
+
+        .btn-custom {
+            padding: 8px 15px;
+            border: none;
+            border-radius: 5px;
+            font-size: 0.9rem;
+            cursor: pointer;
+            transition: all 0.3s ease;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .btn-primary-custom {
+            background-color: #007bff;
+            color: white;
+        }
+
+        .btn-primary-custom:hover {
+            background-color: #0056b3;
+        }
+
+        .btn-success-custom {
+            background-color: #28a745;
+            color: white;
+        }
+
+        .btn-success-custom:hover {
+            background-color: #1e7e34;
+        }
+
+        .btn-warning-custom {
+            background-color: #ffc107;
+            color: #212529;
+        }
+
+        .btn-warning-custom:hover {
+            background-color: #e0a800;
+        }
+
+        /* Таблица заказов */
+        .orders-table-container {
+            flex: 1;
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        .orders-table-container h4 {
+            margin-bottom: 20px;
+            color: #333;
+            font-weight: 600;
+        }
+
+        .ag-theme-alpine {
+            flex: 1;
+            width: 100%;
+            min-height: 0;
+            overflow: hidden;
+            overflow-x: hidden !important; /* Запрещаем горизонтальную прокрутку */
+        }
+        
+        /* Убираем горизонтальную прокрутку в AG-Grid */
+        .ag-theme-alpine .ag-body-horizontal-scroll {
+            display: none !important;
+        }
+        
+        .ag-theme-alpine .ag-center-cols-viewport {
+            overflow-x: hidden !important;
+        }
+
+        /* Панель фильтрации заказов */
+        .orders-filter-panel {
+            padding: 10px;
+            background: #f8f9fa;
+            border-radius: 5px;
+        }
+        
+        .filter-label {
+            font-weight: 500;
+            margin-right: 8px;
+            color: #495057;
+        }
+        
+        .status-group {
+            margin-right: 15px; /* Расстояние между группами */
+        }
+        
+        .status-filter-btn.active {
+            background-color: #0d6efd;
+            color: white;
+            border-color: #0d6efd;
+        }
+        
+        .status-filter-btn:hover {
+            background-color: #e9ecef;
+        }
+        
+        .status-filter-btn.active:hover {
+            background-color: #0b5ed7;
+        }
+        
+        /* Стили для кнопки очистки поиска */
+        .input-group .btn {
+            border-left: none;
+            padding: 0.25rem 0.5rem;
+        }
+        
+        .input-group .form-control:focus + .btn {
+            border-color: #86b7fe;
+            border-left: 1px solid #dee2e6;
+        }
+        
+        /* Стили для дополнительных чекбоксов */
+        .form-check-inline {
+            margin-right: 15px;
+        }
+        
+        .form-check-inline label {
+            margin-left: 5px;
+            font-weight: normal;
+            cursor: pointer;
+        }
+
+        .orders-table-container {
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        /* Статистические блоки */
+        .stats-sidebar {
+            width: 400px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .stat-card {
+            background: white;
+            border-radius: 10px;
+            padding: 20px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+
+        .stat-card h5 {
+            margin-bottom: 15px;
+            color: #333;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .stat-card h5 i {
+            color: #007bff;
+        }
+
+        .stat-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 8px 0;
+            border-bottom: 1px solid #f0f0f0;
+        }
+
+        .stat-item:last-child {
+            border-bottom: none;
+        }
+
+        .stat-label {
+            color: #666;
+            font-size: 0.9rem;
+        }
+
+        .stat-value {
+            font-weight: 600;
+            color: #333;
+        }
+
+        .stat-value.positive {
+            color: #28a745;
+        }
+
+        .stat-value.negative {
+            color: #dc3545;
+        }
+
+        .stat-value.warning {
+            color: #ffc107;
+        }
+
+        /* Модальное окно заказа */
+        .modal-content {
+            border-radius: 10px;
+            border: none;
+        }
+
+        .modal-header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border-radius: 10px 10px 0 0;
+        }
+
+        .modal-header .btn-close {
+            filter: invert(1);
+        }
+
+        /* Стили для карточки поставки в модальном окне */
+        .supply-card-view {
+            padding: 10px 0;
+        }
+
+        .supply-card-view .row {
+            border-bottom: 1px solid #e9ecef;
+            padding: 10px 0;
+        }
+
+        .supply-card-view .row:last-child {
+            border-bottom: none;
+        }
+
+        .supply-card-view strong {
+            color: #495057;
+            display: block;
+            margin-bottom: 5px;
+            font-size: 0.9rem;
+        }
+
+        .supply-card-view p {
+            margin: 0;
+            color: #212529;
+            font-size: 1rem;
+        }
+
+        /* Адаптивность */
+        @media (max-width: 1200px) {
+            .stats-sidebar {
+                width: 350px;
+            }
+        }
+
+        @media (max-width: 992px) {
+            .main-content {
+                flex-direction: column;
+            }
+            
+            .stats-sidebar {
+                width: 100%;
+                flex-direction: row;
+                flex-wrap: wrap;
+            }
+            
+            .stat-card {
+                flex: 1;
+                min-width: 300px;
+            }
+        }
+
+        @media (max-width: 768px) {
+            .tools-row {
+                flex-direction: column;
+                align-items: stretch;
+            }
+            
+            .search-group {
+                min-width: auto;
+            }
+        }
+{% endblock %}
+
+{% block content %}
+            <!-- Табло уведомлений -->
+            <div class="notifications-wrapper">
+                <div class="notifications-panel" onclick="toggleNotificationsList()" style="cursor: pointer;" title="Показать/скрыть уведомления">
+                    <div class="notifications-content">
+                        <div class="notifications-icon" id="notificationsIcon">
+                            <i class="fas fa-bell"></i>
+                            <span class="notification-badge hidden" id="notificationBadge">0</span>
+                        </div>
+                        <div class="notifications-text">
+                            <h5>Оперативные уведомления</h5>
+                            <p id="notificationsText">Система мониторинга активна. Проверка статусов доставки каждые 30 минут.</p>
+                        </div>
+                        <div class="notifications-actions" onclick="event.stopPropagation();">
+                            <button class="btn" onclick="refreshNotifications(); event.stopPropagation();" title="Обновить уведомления">
+                                <i class="fas fa-sync-alt"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Раскрывающаяся панель со списком уведомлений -->
+                <div class="notifications-expanded" id="notificationsExpanded">
+                    <div id="notificationsList">
+                        <div class="empty-state">
+                            <i class="fas fa-spinner fa-spin"></i> Загрузка уведомлений...
+                        </div>
+                    </div>
+                    <div class="text-center p-2 border-top" style="background: #f8f9fa;">
+                        <input type="file" id="excelImportInput1" accept=".xlsx,.xls" style="display: none;" onchange="handleExcelFileSelectFromMain(event)">
+                        <button class="btn btn-sm btn-success" onclick="document.getElementById('excelImportInput1').click()" style="margin-right: 10px;">
+                            <i class="fas fa-file-excel"></i> Импорт заказа из Excel
+                        </button>
+                        <button class="btn btn-sm btn-primary" onclick="markAllNotificationsRead()" id="markAllReadBtn">
+                            <i class="fas fa-check"></i> Скрыть все уведомления
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Основной контент -->
+            <div class="main-content">
+                <!-- Центральная область -->
+                <div class="center-area">
+                    <!-- Панель инструментов -->
+                    <div class="tools-panel">
+                        <div class="tools-row">
+                            <div class="btn-group-custom">
+                                <input type="file" id="excelImportInputMain" accept=".xlsx,.xls" style="display: none;" onchange="handleExcelFileSelectFromMain(event)">
+                                <button class="btn-custom btn-success-custom" onclick="document.getElementById('excelImportInputMain').click()">
+                                    <i class="fas fa-file-excel"></i> Импорт Excel
+                                </button>
+                                <!-- Кнопка экспорта временно скрыта, код сохранен для будущего использования -->
+                                <button class="btn-custom btn-warning-custom" onclick="exportOrders()" style="display: none;">
+                                    <i class="fas fa-download"></i> Экспорт
+                                </button>
+                                <button class="btn-custom btn-primary-custom" onclick="createOrder()">
+                                    <i class="fas fa-plus"></i> Новый заказ
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Таблица заказов -->
+                    <div class="orders-table-container">
+                        <h4><i class="fas fa-list"></i> Список заказов</h4>
+                        
+                        <!-- Панель поиска и фильтров -->
+                        <div class="orders-filter-panel mb-3">
+                            <div class="row g-2 align-items-center">
+                                <!-- Поле поиска -->
+                                <div class="col-auto">
+                                    <div class="input-group" style="width: 200px;">
+                                        <input type="text" 
+                                               id="ordersSearchInput" 
+                                               class="form-control form-control-sm" 
+                                               placeholder="Поиск контрагента..." 
+                                               maxlength="20">
+                                        <button class="btn btn-outline-secondary btn-sm" 
+                                                type="button" 
+                                                id="clearSearchBtn"
+                                                style="display: none;"
+                                                title="Очистить поиск">
+                                            <i class="fas fa-times"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                
+                                <!-- Кнопки фильтрации по статусам заказа -->
+                                <div class="col-auto">
+                                    <span class="filter-label">Статус:</span>
+                                    <div class="btn-group btn-group-sm status-group" id="orderStatusButtons" role="group">
+                                        <!-- Будет заполнено динамически -->
+                                    </div>
+                                </div>
+                                
+                                <!-- Визуальное разделение -->
+                                <div class="col-auto" style="width: 20px;"></div>
+                                
+                                <!-- Кнопки фильтрации по статусам оплаты -->
+                                <div class="col-auto">
+                                    <span class="filter-label">Оплата:</span>
+                                    <div class="btn-group btn-group-sm status-group" id="paymentStatusButtons" role="group">
+                                        <!-- Будет заполнено динамически -->
+                                    </div>
+                                </div>
+                                
+                                <!-- Визуальное разделение -->
+                                <div class="col-auto" style="width: 20px;"></div>
+                                
+                                <!-- Дополнительные фильтры -->
+                                <div class="col-auto">
+                                    <div class="form-check form-check-inline">
+                                        <input class="form-check-input" type="checkbox" id="showCompletedCheckbox">
+                                        <label class="form-check-label" for="showCompletedCheckbox" title="Показать завершенные заказы">
+                                            Показать завершенные
+                                        </label>
+                                    </div>
+                                    <div class="form-check form-check-inline ms-3">
+                                        <input class="form-check-input" type="checkbox" id="showUnpaidCheckbox">
+                                        <label class="form-check-label" for="showUnpaidCheckbox" title="Скрыть полностью оплаченные заказы">
+                                            Показать неоплаченные
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div id="ordersGrid" class="ag-theme-alpine"></div>
+                    </div>
+                </div>
+
+                <!-- Статистические блоки -->
+                <div class="stats-sidebar">
+                    <!-- Информация по займам -->
+                    <div class="stat-card">
+                        <h5><i class="fas fa-hand-holding-usd"></i> Информация по займам</h5>
+                        <div class="stat-item">
+                            <span class="stat-label">Сумма к погашению:</span>
+                            <span class="stat-value negative" id="loanAmount">0 ₽</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Активных займов:</span>
+                            <span class="stat-value" id="activeLoans">0</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Переведено на счет:</span>
+                            <span class="stat-value positive" id="transferredAmount">0 ₽</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Остаток к переводу:</span>
+                            <span class="stat-value warning" id="pendingTransfer">0 ₽</span>
+                        </div>
+                    </div>
+
+                    <!-- Комиссионные поставки -->
+                    <div class="stat-card">
+                        <h5><i class="fas fa-percentage"></i> Комиссионные поставки</h5>
+                        <div class="stat-item">
+                            <span class="stat-label">К выплате поставщикам:</span>
+                            <span class="stat-value negative" id="commissionAmount">0 ₽</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Активных комиссий:</span>
+                            <span class="stat-value" id="activeCommissions">0</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Средний процент:</span>
+                            <span class="stat-value" id="avgCommission">0%</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Выплачено сегодня:</span>
+                            <span class="stat-value positive" id="paidToday">0 ₽</span>
+                        </div>
+                    </div>
+
+                    <!-- Ожидаемые поступления -->
+                    <div class="stat-card">
+                        <h5><i class="fas fa-clock"></i> Ожидаемые поступления</h5>
+                        <div class="stat-item">
+                            <span class="stat-label">Активные бронирования:</span>
+                            <span class="stat-value" id="activeReservations">0</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Сумма бронирований:</span>
+                            <span class="stat-value warning" id="reservationAmount">0 ₽</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Заказы в пути:</span>
+                            <span class="stat-value" id="ordersInTransit">0</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Ожидаемая выручка:</span>
+                            <span class="stat-value positive" id="expectedRevenue">0 ₽</span>
+                        </div>
+                    </div>
+
+                    <!-- Распроданные поставки -->
+                    <div class="stat-card">
+                        <h5><i class="fas fa-check-circle"></i> Распроданные поставки</h5>
+                        <div class="stat-item">
+                            <span class="stat-label">Полностью распродано:</span>
+                            <span class="stat-value positive" id="soldOutSupplies">0</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Выручка от продаж:</span>
+                            <span class="stat-value positive" id="salesRevenue">0 ₽</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Средняя рентабельность:</span>
+                            <span class="stat-value positive" id="avgProfitability">0%</span>
+                        </div>
+                        <div class="stat-item">
+                            <span class="stat-label">Завершено сегодня:</span>
+                            <span class="stat-value" id="completedToday">0</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно поставки -->
+    <div class="modal fade" id="supplyModal" tabindex="-1">
+        <div class="modal-dialog modal-lg">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">
+                        <i class="fas fa-box"></i> Карточка поставки
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body" id="supplyModalBody">
+                    <div class="text-center">
+                        <div class="spinner-border" role="status">
+                            <span class="visually-hidden">Загрузка...</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Закрыть</button>
+                    <button type="button" class="btn btn-primary" onclick="openSupplyInPage()">
+                        <i class="fas fa-external-link-alt"></i> Открыть в разделе поставок
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно заказа -->
+    <div class="modal fade" id="orderModal" tabindex="-1">
+        <div class="modal-dialog modal-xl" style="max-height: 80vh; margin: 2vh auto;">
+            <div class="modal-content" style="max-height: 80vh; display: flex; flex-direction: column;">
+                <div class="modal-header" style="flex-shrink: 0;">
+                    <h5 class="modal-title">
+                        <i class="fas fa-shopping-cart"></i> Карточка заказа
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body" style="overflow-y: auto; flex: 1; min-height: 0;">
+                    <div id="orderCardContent">
+                        <!-- Содержимое карточки заказа будет загружено динамически -->
+                    </div>
+                </div>
+                <div class="modal-footer" style="flex-shrink: 0;">
+                    <button type="button" class="btn btn-secondary" onclick="closeOrderModal(false)">Отмена</button>
+                    <button type="button" class="btn btn-primary" id="saveOrderBtn" onclick="saveOrder()">
+                        <span class="spinner-border spinner-border-sm me-2 d-none" role="status" aria-hidden="true" id="saveSpinner"></span>
+                        OK
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+
+    <!-- Модальное окно контрагента (iframe embed) -->
+    <div class="modal fade" id="contractorModal" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
+        <div class="modal-dialog modal-dialog-centered" style="max-width: 740px;">
+            <div class="modal-content" style="height: calc(100vh - 120px);">
+                <div class="modal-header">
+                    <h5 class="modal-title"><i class="fas fa-user"></i> Карточка контрагента</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-0" style="height:100%">
+                    <iframe id="contractorFrame" src="about:blank" style="border:0;width:100%;height:100%"></iframe>
+                </div>
+            </div>
+        </div>
+    </div>
+{% endblock %}
+
+{% block scripts_extra %}
+    <script>
+        // Глобальные переменные
+        let ordersGrid;
+        let ordersData = [];
+        let currentStatusFilter = ''; // Текущий выбранный статус заказа для фильтрации
+        let currentPaymentStatusFilter = ''; // Текущий выбранный статус оплаты для фильтрации
+        let showCompleted = false; // По умолчанию завершенные скрыты
+        let showUnpaid = false; // По умолчанию показываются все заказы (включая полностью оплаченные)
+        let currentOrder = null;
+        let contractorsCache = [];
+        
+        // Функция для расчета итоговой суммы заказа
+        function calculateTotal(order) {
+            const coinValue = parseFloat(order.coin_value || 0);
+            const deliveryCost = parseFloat(order.delivery_cost || 0);
+            const discount = order.discount ? parseFloat(order.discount.replace('%', '').trim()) || 0 : 0;
+            
+            let total = coinValue;
+            if (discount > 0) {
+                total = total * (1 - discount / 100);
+            }
+            total += deliveryCost;
+            
+            // Если есть уже рассчитанный total_amount, используем его
+            if (order.total_amount && order.total_amount > 0) {
+                return order.total_amount;
+            }
+            
+            return total > 0 ? total : (order.total_amount || 0);
+        }
+
+        // Функция форматирования валюты
+        function formatCurrency(valueOrParams) {
+            // Универсальная функция: может принимать как число/строку, так и объект params от AG-Grid
+            let num = 0;
+            let value = valueOrParams;
+            
+            // Если передан объект params (от AG-Grid)
+            if (valueOrParams && typeof valueOrParams === 'object' && 'value' in valueOrParams) {
+                value = valueOrParams.value;
+            }
+            
+            // Приводим к числу
+            if (typeof value === 'number') {
+                num = value;
+            } else if (typeof value === 'string') {
+                // Убираем все пробелы, заменяем запятую на точку, убираем все кроме цифр и точки
+                const cleanValue = value.replace(/\s/g, '').replace(',', '.').replace(/[^\d.]/g, '');
+                num = parseFloat(cleanValue);
+            } else {
+                num = parseFloat(value) || 0;
+            }
+            
+            // Проверяем на NaN
+            if (isNaN(num) || !isFinite(num)) {
+                console.warn('formatCurrency получил невалидное значение:', value, 'тип:', typeof value);
+                return '0,00 ₽';
+            }
+            
+            // Простое и надежное форматирование без toLocaleString
+            // Округляем до 2 знаков после запятой
+            const rounded = Math.round(num * 100) / 100;
+            
+            // Разбиваем на целую и дробную части
+            const parts = rounded.toFixed(2).split('.');
+            const integerPart = parts[0];
+            const decimalPart = parts[1] || '00';
+            
+            // Добавляем пробелы в целую часть (разделители тысяч)
+            const formattedInteger = integerPart.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+            
+            // Возвращаем результат
+            return formattedInteger + ',' + decimalPart + ' ₽';
+        }
+
+        // Функция форматирования даты для заказа (только дата, без времени)
+        function formatOrderDate(dateStr) {
+            if (!dateStr) return '';
+            try {
+                const date = new Date(dateStr);
+                if (isNaN(date.getTime())) return '';
+                return date.toLocaleDateString('ru-RU', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    year: 'numeric'
+                });
+            } catch (e) {
+                return '';
+            }
+        }
+        
+        // Функция для генерации заглушки аватара на основе имени
+        function getDefaultAvatar(name) {
+            if (!name || name.trim() === '') {
+                // Простая SVG заглушка для пустого имени
+                const svg = '<svg width="80" height="80" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg"><circle cx="40" cy="40" r="40" fill="#E0E0E0"/><circle cx="40" cy="32" r="12" fill="#9E9E9E"/><path d="M20 65 Q20 50, 40 50 T60 65" fill="#9E9E9E"/></svg>';
+                return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+            }
+            // Генерируем инициалы из имени
+            const parts = name.trim().split(/\s+/);
+            const initials = parts.length >= 2 
+                ? (parts[0][0] + parts[1][0]).toUpperCase()
+                : name.substring(0, 2).toUpperCase();
+            
+            // Цвет на основе хеша имени
+            const colors = ['#2196F3', '#4CAF50', '#FF9800', '#9C27B0', '#F44336', '#00BCD4', '#8BC34A'];
+            const colorIndex = name.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0) % colors.length;
+            const bgColor = colors[colorIndex];
+            
+            // SVG с инициалами
+            const svg = `<svg width="80" height="80" viewBox="0 0 80 80" xmlns="http://www.w3.org/2000/svg"><circle cx="40" cy="40" r="40" fill="${bgColor}"/><text x="40" y="48" font-family="Arial, sans-serif" font-size="28" font-weight="bold" fill="white" text-anchor="middle">${initials}</text></svg>`;
+            return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        }
+        let platformsCache = [];
+        let countriesCache = [];
+
+        // Инициализация при загрузке страницы
+        document.addEventListener('DOMContentLoaded', function() {
+            initializeGrid();
+            loadDashboardData();
+            setupEventListeners();
+            startNotificationUpdates();
+            preloadContractors();
+            
+            // Проверяем параметр orderId в URL для автоматического открытия заказа
+            const urlParams = new URLSearchParams(window.location.search);
+            const orderId = urlParams.get('orderId');
+            if (orderId) {
+                // Загружаем заказ и открываем модальное окно
+                fetch(`/api/orders/${orderId}`)
+                    .then(response => response.json())
+                    .then(order => {
+                        openOrderModal(order);
+                    })
+                    .catch(error => {
+                        console.error('Ошибка загрузки заказа:', error);
+                    });
+            }
+        });
+
+        // Настройка обработчиков событий
+        function setupEventListeners() {
+            // Поиск по контрагенту (в реальном времени)
+            const searchInput = document.getElementById('ordersSearchInput');
+            const clearSearchBtn = document.getElementById('clearSearchBtn');
+            
+            if (searchInput) {
+                searchInput.addEventListener('input', function() {
+                    filterOrders();
+                    // Показываем/скрываем кнопку очистки
+                    if (clearSearchBtn) {
+                        clearSearchBtn.style.display = this.value.trim() ? 'block' : 'none';
+                    }
+                });
+            }
+            
+            // Кнопка очистки поиска
+            if (clearSearchBtn) {
+                clearSearchBtn.addEventListener('click', function() {
+                    if (searchInput) {
+                        searchInput.value = '';
+                        clearSearchBtn.style.display = 'none';
+                        filterOrders();
+                    }
+                });
+            }
+            
+            // Чекбокс "Показать завершенные"
+            const showCompletedCheckbox = document.getElementById('showCompletedCheckbox');
+            if (showCompletedCheckbox) {
+                showCompletedCheckbox.checked = false; // По умолчанию не отмечен (скрыты)
+                showCompletedCheckbox.addEventListener('change', function() {
+                    filterOrders();
+                });
+            }
+            
+            // Чекбокс "Показать неоплаченные"
+            const showUnpaidCheckbox = document.getElementById('showUnpaidCheckbox');
+            if (showUnpaidCheckbox) {
+                showUnpaidCheckbox.checked = false; // По умолчанию НЕ отмечен (показываем все заказы)
+                showUnpaidCheckbox.addEventListener('change', function() {
+                    filterOrders();
+                });
+            }
+
+            // Меню справочников теперь обрабатывается в layout.html
+        }
+
+        // Инициализация таблицы заказов
+        function initializeGrid() {
+            const columnDefs = [
+                { headerName: '№ заказа', field: 'id', flex: 0.8, pinned: 'left', minWidth: 80 },
+                { headerName: 'Покупатель', field: 'contractor_name', flex: 1.5, minWidth: 120 },
+                { headerName: '№', field: 'item_number', flex: 0.8, minWidth: 60 },
+                { headerName: 'Количество', field: 'quantity', flex: 0.8, minWidth: 80 },
+                { headerName: 'Скидка', field: 'discount', flex: 0.7, minWidth: 60 },
+                { headerName: 'Стоим монет', field: 'coin_value', flex: 1.2, minWidth: 100, cellRenderer: formatCurrency },
+                { headerName: 'Доставка', field: 'delivery_cost', flex: 1, minWidth: 80, cellRenderer: formatCurrency },
+                { headerName: 'Срок', field: 'deadline', flex: 1, minWidth: 80 },
+                { headerName: 'Статус', field: 'status', flex: 1.2, minWidth: 100 },
+                { headerName: 'Оплачен', field: 'payment_status', flex: 1.2, minWidth: 90 },
+                { headerName: 'Должен', field: 'owed_amount', flex: 1, minWidth: 80, cellRenderer: formatCurrency },
+                { headerName: 'Дата погашения', field: 'payment_date', flex: 1.2, minWidth: 100 },
+                { headerName: 'Срок хранения', field: 'storage_period', flex: 1.2, minWidth: 100 }
+            ];
+
+            const gridOptions = {
+                columnDefs: columnDefs,
+                rowData: ordersData,
+                defaultColDef: {
+                    sortable: true,
+                    filter: true,
+                    resizable: true
+                },
+                suppressHorizontalScroll: true, // Отключаем горизонтальную прокрутку
+                onRowClicked: function(event) {
+                    openOrderModal(event.data);
+                },
+                onGridReady: function(event) {
+                    ordersGrid = event.api;
+                    // Автоматически подстраиваем ширину колонок под доступную ширину
+                    setTimeout(() => {
+                        event.api.sizeColumnsToFit();
+                    }, 100);
+                }
+            };
+
+            const gridDiv = document.querySelector('#ordersGrid');
+            ordersGrid = agGrid.createGrid(gridDiv, gridOptions);
+        }
+        // Предзагрузка контрагентов из API для выпадающего списка
+        async function preloadContractors() {
+            try {
+                const resp = await fetch('/api/contractors');
+                if (resp.ok) {
+                    contractorsCache = await resp.json();
+                }
+                // Параллельно подгрузим площадки и страны (для модалки контрагента)
+                try {
+                    const [pResp, cResp] = await Promise.all([
+                        fetch('/api/trading-platforms'),
+                        fetch('/api/all-countries')
+                    ]);
+                    if (pResp.ok) platformsCache = await pResp.json();
+                    if (cResp.ok) countriesCache = await cResp.json();
+                } catch (e) {}
+            } catch (e) {
+                console.error('Не удалось загрузить контрагентов:', e);
+            }
+        }
+
+
+        // Простое отображение статуса без бейджей
+        function createStatusBadge(params) {
+            return params.value || '';
+        }
+
+        // Простое отображение оплаты без бейджей
+        function createPaymentBadge(params) {
+            return params.value || '';
+        }
+
+        // Простое отображение доставки без бейджей
+        function createDeliveryBadge(params) {
+            return params.value || '';
+        }
+
+        // Форматирование валюты для AG-Grid (теперь использует универсальную formatCurrency выше)
+        // Эта функция оставлена для совместимости, но formatCurrency выше уже универсальная
+
+        // Создание кнопок действий
+        function createActionButtons(params) {
+            return `
+                <div class="btn-group btn-group-sm">
+                    <button class="btn btn-outline-primary btn-sm" onclick="editOrder(${params.data.id})" title="Редактировать">
+                        <i class="fas fa-edit"></i>
+                    </button>
+                    <button class="btn btn-outline-danger btn-sm" onclick="deleteOrder(${params.data.id})" title="Удалить">
+                        <i class="fas fa-trash"></i>
+                    </button>
+                </div>
+            `;
+        }
+
+        // Загрузка данных дашборда
+        async function loadDashboardData() {
+            try {
+                // Загружаем заказы
+                const ordersResponse = await fetch('/api/orders');
+                if (ordersResponse.ok) {
+                    ordersData = await ordersResponse.json();
+                    // Генерируем кнопки фильтрации на основе загруженных данных
+                    generateStatusButtons();
+                    // Применяем фильтрацию (скрываем завершенные по умолчанию)
+                    filterOrders();
+                    // Автоматически подстраиваем ширину колонок после загрузки данных
+                    if (ordersGrid) {
+                        setTimeout(() => {
+                            ordersGrid.sizeColumnsToFit();
+                        }, 100);
+                    }
+                }
+
+                // Загружаем статистику
+                await loadStatistics();
+                
+                // Загружаем уведомления
+                await loadNotifications();
+
+            } catch (error) {
+                console.error('Ошибка загрузки данных дашборда:', error);
+            }
+        }
+
+        // Загрузка статистики
+        async function loadStatistics() {
+            try {
+                // Загружаем статистику по займам
+                const loansResponse = await fetch('/api/dashboard/loans');
+                if (loansResponse.ok) {
+                    const loansData = await loansResponse.json();
+                    document.getElementById('loanAmount').textContent = formatCurrencyValue(loansData.total_amount);
+                    document.getElementById('activeLoans').textContent = loansData.active_count;
+                    document.getElementById('transferredAmount').textContent = formatCurrencyValue(loansData.transferred_amount);
+                    document.getElementById('pendingTransfer').textContent = formatCurrencyValue(loansData.pending_amount);
+                }
+
+                // Загружаем статистику по комиссиям
+                const commissionsResponse = await fetch('/api/dashboard/commissions');
+                if (commissionsResponse.ok) {
+                    const commissionsData = await commissionsResponse.json();
+                    document.getElementById('commissionAmount').textContent = formatCurrencyValue(commissionsData.total_amount);
+                    document.getElementById('activeCommissions').textContent = commissionsData.active_count;
+                    document.getElementById('avgCommission').textContent = commissionsData.avg_percentage + '%';
+                    document.getElementById('paidToday').textContent = formatCurrencyValue(commissionsData.paid_today);
+                }
+
+                // Загружаем статистику по бронированиям
+                const reservationsResponse = await fetch('/api/dashboard/reservations');
+                if (reservationsResponse.ok) {
+                    const reservationsData = await reservationsResponse.json();
+                    document.getElementById('activeReservations').textContent = reservationsData.active_count;
+                    document.getElementById('reservationAmount').textContent = formatCurrencyValue(reservationsData.total_amount);
+                    document.getElementById('ordersInTransit').textContent = reservationsData.in_transit_count;
+                    document.getElementById('expectedRevenue').textContent = formatCurrencyValue(reservationsData.expected_revenue);
+                }
+
+                // Загружаем статистику по распроданным поставкам
+                const salesResponse = await fetch('/api/dashboard/sales');
+                if (salesResponse.ok) {
+                    const salesData = await salesResponse.json();
+                    document.getElementById('soldOutSupplies').textContent = salesData.sold_out_count;
+                    document.getElementById('salesRevenue').textContent = formatCurrencyValue(salesData.total_revenue);
+                    document.getElementById('avgProfitability').textContent = salesData.avg_profitability + '%';
+                    document.getElementById('completedToday').textContent = salesData.completed_today;
+                }
+
+            } catch (error) {
+                console.error('Ошибка загрузки статистики:', error);
+            }
+        }
+
+        // Глобальное хранение уведомлений
+        let allNotifications = [];
+
+        // Работа с localStorage для прочитанных уведомлений
+        function getReadNotifications() {
+            try {
+                const read = localStorage.getItem('readNotifications');
+                return read ? JSON.parse(read) : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        function saveReadNotification(supplyId, achievementType) {
+            try {
+                const read = getReadNotifications();
+                const key = `${supplyId}_${achievementType}`;
+                if (!read.includes(key)) {
+                    read.push(key);
+                    localStorage.setItem('readNotifications', JSON.stringify(read));
+                }
+            } catch (e) {
+                console.error('Ошибка сохранения прочитанного уведомления:', e);
+            }
+        }
+
+        function isNotificationRead(supplyId, achievementType) {
+            const read = getReadNotifications();
+            const key = `${supplyId}_${achievementType}`;
+            return read.includes(key);
+        }
+
+        // Переключение раскрывающейся панели
+        function toggleNotificationsList() {
+            const expanded = document.getElementById('notificationsExpanded');
+            if (expanded) {
+                expanded.classList.toggle('show');
+                if (expanded.classList.contains('show')) {
+                    loadNotificationsList();
+                }
+            }
+        }
+
+        // Загрузка уведомлений
+        async function loadNotifications() {
+            try {
+                const response = await fetch('/api/dashboard/notifications');
+                if (response.ok) {
+                    const notifications = await response.json();
+                    // Фильтруем информационные сообщения
+                    const realNotifications = notifications.filter(n => 
+                        n.message && !n.message.includes('Система мониторинга активна')
+                    );
+                    // Фильтруем прочитанные из localStorage
+                    const unreadNotifications = realNotifications.filter(n => {
+                        if (n.supply_id && n.achievement_type) {
+                            return !isNotificationRead(n.supply_id, n.achievement_type);
+                        }
+                        return true;
+                    });
+                    
+                    // Всегда используем только непрочитанные уведомления
+                    allNotifications = unreadNotifications;
+                    updateNotificationsDisplay(allNotifications);
+                }
+            } catch (error) {
+                console.error('Ошибка загрузки уведомлений:', error);
+            }
+        }
+
+        // Загрузка списка уведомлений во встроенную панель
+        async function loadNotificationsList() {
+            const listContainer = document.getElementById('notificationsList');
+            if (!listContainer) return;
+
+            listContainer.innerHTML = '<div class="empty-state"><i class="fas fa-spinner fa-spin"></i> Загрузка...</div>';
+
+            try {
+                const response = await fetch('/api/dashboard/notifications');
+                if (!response.ok) {
+                    throw new Error('Не удалось загрузить уведомления');
+                }
+
+                const notifications = await response.json();
+                const realNotifications = notifications.filter(n => 
+                    n.message && !n.message.includes('Система мониторинга активна')
+                );
+
+                // Фильтруем прочитанные из localStorage
+                const unreadNotifications = realNotifications.filter(n => {
+                    if (n.supply_id && n.achievement_type) {
+                        return !isNotificationRead(n.supply_id, n.achievement_type);
+                    }
+                    return true;
+                });
+
+                if (unreadNotifications.length === 0) {
+                    listContainer.innerHTML = '<div class="empty-state"><i class="fas fa-check-circle"></i> Нет новых уведомлений</div>';
+                    return;
+                }
+
+                let html = '';
+                unreadNotifications.forEach((notif, index) => {
+                    let dateStr = '';
+                    if (notif.created_at) {
+                        try {
+                            const date = new Date(notif.created_at);
+                            if (!isNaN(date.getTime())) {
+                                dateStr = date.toLocaleString('ru-RU', {
+                                    year: 'numeric',
+                                    month: '2-digit',
+                                    day: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit'
+                                });
+                            }
+                        } catch (e) {
+                            dateStr = notif.created_at;
+                        }
+                    }
+                    const hasSupplyId = notif.supply_id && notif.supply_id !== 0 && notif.supply_id !== '';
+                    const notificationKey = `${notif.supply_id || 'null'}_${notif.achievement_type || 'none'}`;
+                    
+                    html += `
+                        <div class="notification-item" id="notification-item-${notificationKey}">
+                            <div class="notification-content">
+                                <h6>${notif.message || 'Уведомление'}</h6>
+                                ${dateStr ? `<small><i class="fas fa-clock"></i> ${dateStr}</small>` : ''}
+                            </div>
+                            <div class="notification-actions">
+                                ${hasSupplyId ? `
+                                    <button class="btn btn-sm btn-outline-primary" onclick="event.stopPropagation(); viewSupply(${notif.supply_id});" title="Перейти к поставке">
+                                        <i class="fas fa-box"></i> Просмотр
+                                    </button>
+                                ` : ''}
+                                <button class="btn btn-sm btn-outline-danger" onclick="event.stopPropagation(); markNotificationReadLocal('${notificationKey.replace(/'/g, "\\'")}', ${notif.supply_id || 'null'}, '${(notif.achievement_type || '').replace(/'/g, "\\'")}');" title="Скрыть уведомление">
+                                    <i class="fas fa-times"></i>
+                                </button>
+                            </div>
+                        </div>
+                    `;
+                });
+                listContainer.innerHTML = html;
+            } catch (error) {
+                console.error('Ошибка загрузки уведомлений:', error);
+                listContainer.innerHTML = '<div class="empty-state text-danger"><i class="fas fa-exclamation-triangle"></i> Ошибка загрузки уведомлений</div>';
+            }
+        }
+
+        // Отметить уведомление как прочитанное (через localStorage)
+        function markNotificationReadLocal(notificationKey, supplyId, achievementType) {
+            const notificationElement = document.getElementById(`notification-item-${notificationKey}`);
+            
+            if (notificationElement) {
+                // Анимация скрытия
+                notificationElement.classList.add('hiding');
+                setTimeout(() => {
+                    if (notificationElement.parentNode) {
+                        notificationElement.remove();
+                    }
+                    // Проверяем, остались ли уведомления
+                    const listContainer = document.getElementById('notificationsList');
+                    if (listContainer && listContainer.children.length === 0) {
+                        listContainer.innerHTML = '<div class="empty-state"><i class="fas fa-check-circle"></i> Нет новых уведомлений</div>';
+                    }
+                }, 300);
+            }
+
+            // Сохраняем в localStorage
+            if (supplyId !== 'null' && supplyId && achievementType) {
+                try {
+                    saveReadNotification(parseInt(supplyId), achievementType);
+                } catch (e) {
+                    console.error('Ошибка сохранения:', e);
+                }
+            }
+
+            // Обновляем панель уведомлений
+            loadNotifications();
+        }
+
+        // Обновление отображения уведомлений в панели
+        function updateNotificationsDisplay(notifications) {
+            const notificationsText = document.getElementById('notificationsText');
+            const notificationsIcon = document.getElementById('notificationsIcon');
+            const notificationBadge = document.getElementById('notificationBadge');
+            
+            if (!notificationsText) return;
+            
+            const realNotifications = notifications.filter(n => 
+                n.message && !n.message.includes('Система мониторинга активна')
+            );
+            
+            // Обновляем визуальные индикаторы (колокольчик и бейдж)
+            if (realNotifications.length === 0) {
+                // Нет уведомлений - убираем анимацию и бейдж
+                if (notificationsIcon) {
+                    notificationsIcon.classList.remove('has-new');
+                }
+                if (notificationBadge) {
+                    notificationBadge.classList.add('hidden');
+                }
+                notificationsText.innerHTML = 'Система мониторинга активна. Нет новых уведомлений.';
+                return;
+            }
+            
+            // Есть уведомления - показываем анимацию и бейдж
+            if (notificationsIcon) {
+                notificationsIcon.classList.add('has-new');
+            }
+            if (notificationBadge) {
+                notificationBadge.classList.remove('hidden');
+                notificationBadge.textContent = realNotifications.length > 99 ? '99+' : realNotifications.length.toString();
+            }
+            
+            const latestNotification = realNotifications[0];
+            if (realNotifications.length === 1) {
+                notificationsText.innerHTML = latestNotification.message;
+            } else {
+                const moreCount = realNotifications.length - 1;
+                notificationsText.innerHTML = `${latestNotification.message} <strong style="color: inherit; cursor: pointer;" onclick="event.stopPropagation(); toggleNotificationsList();" title="Показать все уведомления">(+${moreCount} еще)</strong>`;
+            }
+        }
+        
+
+        // Открытие модального окна поставки
+        async function viewSupply(supplyId) {
+            if (!supplyId) {
+                console.error('Не указан ID поставки');
+                return;
+            }
+            
+            // Закрываем раскрывающуюся панель уведомлений, если открыта
+            const notificationsExpanded = document.getElementById('notificationsExpanded');
+            if (notificationsExpanded && notificationsExpanded.classList.contains('show')) {
+                notificationsExpanded.classList.remove('show');
+            }
+            
+            // Открываем модальное окно поставки
+            const supplyModal = document.getElementById('supplyModal');
+            const modalBody = document.getElementById('supplyModalBody');
+            
+            if (!supplyModal || !modalBody) {
+                console.error('Модальное окно поставки не найдено');
+                return;
+            }
+            
+            // Показываем загрузку
+            modalBody.innerHTML = '<div class="text-center"><div class="spinner-border" role="status"><span class="visually-hidden">Загрузка...</span></div></div>';
+            
+            const bsModal = bootstrap.Modal.getOrCreateInstance(supplyModal);
+            bsModal.show();
+            
+            try {
+                // Загружаем данные поставки
+                const response = await fetch(`/api/supplies/${supplyId}`);
+                if (!response.ok) {
+                    throw new Error('Поставка не найдена');
+                }
+                
+                const supply = await response.json();
+                
+                // Форматируем даты
+                const formatDate = (dateStr) => {
+                    if (!dateStr) return '—';
+                    const date = new Date(dateStr);
+                    return date.toLocaleDateString('ru-RU');
+                };
+                
+                // Форматируем валюту
+                const formatCurrency = (amount) => {
+                    return new Intl.NumberFormat('ru-RU', {
+                        style: 'currency',
+                        currency: 'RUB'
+                    }).format(amount || 0);
+                };
+                
+                // Строим HTML карточки поставки
+                const supplierName = supply.supplier_name || supply.supplier_full_name || 'Неизвестный поставщик';
+                const html = `
+                    <div class="supply-card-view">
+                        <div class="row mb-3">
+                            <div class="col-md-6">
+                                <strong>Поставщик:</strong>
+                                <p class="mb-0">${supplierName}</p>
+                            </div>
+                            <div class="col-md-6">
+                                <strong>Номер поставки:</strong>
+                                <p class="mb-0">${supply.supply_number || '—'}</p>
+                            </div>
+                        </div>
+                        
+                        <div class="row mb-3">
+                            <div class="col-md-4">
+                                <strong>Дата закупки:</strong>
+                                <p class="mb-0">${formatDate(supply.purchase_date)}</p>
+                            </div>
+                            <div class="col-md-4">
+                                <strong>Сумма:</strong>
+                                <p class="mb-0">${formatCurrency(supply.total_amount)}</p>
+                            </div>
+                            <div class="col-md-4">
+                                <strong>Всего монет:</strong>
+                                <p class="mb-0">${supply.total_coins || 0}</p>
+                            </div>
+                        </div>
+                        
+                        <div class="row mb-3">
+                            <div class="col-md-6">
+                                <strong>Выход в ноль:</strong>
+                                <p class="mb-0">${formatDate(supply.break_even_date)}</p>
+                            </div>
+                            <div class="col-md-6">
+                                <strong>Достигли 20%:</strong>
+                                <p class="mb-0">${formatDate(supply.reached_20_percent)}</p>
+                            </div>
+                        </div>
+                        
+                        <div class="row mb-3">
+                            <div class="col-md-12">
+                                <strong>Статус:</strong>
+                                <div class="mt-2">
+                                    ${supply.is_loan ? '<span class="badge bg-info me-2">Займ</span>' : ''}
+                                    ${supply.is_commission ? '<span class="badge bg-warning me-2">На комиссию</span>' : ''}
+                                    ${supply.is_sold_out ? '<span class="badge bg-success me-2">Распродано</span>' : ''}
+                                    ${supply.is_audit ? '<span class="badge bg-secondary me-2">Аудит</span>' : ''}
+                                    ${!supply.is_loan && !supply.is_commission && !supply.is_sold_out && !supply.is_audit ? '<span class="text-muted">Обычная поставка</span>' : ''}
+                                </div>
+                            </div>
+                        </div>
+                        
+                        ${supply.is_loan && supply.loan_amount ? `
+                            <div class="row mb-3">
+                                <div class="col-md-6">
+                                    <strong>Сумма займа:</strong>
+                                    <p class="mb-0">${formatCurrency(supply.loan_amount)}</p>
+                                </div>
+                            </div>
+                        ` : ''}
+                        
+                        ${supply.is_commission && supply.commission_percent ? `
+                            <div class="row mb-3">
+                                <div class="col-md-6">
+                                    <strong>Комиссия:</strong>
+                                    <p class="mb-0">${supply.commission_percent}%</p>
+                                </div>
+                            </div>
+                        ` : ''}
+                        
+                        ${supply.notes ? `
+                            <div class="row mb-3">
+                                <div class="col-md-12">
+                                    <strong>Заметки:</strong>
+                                    <p class="mb-0">${supply.notes}</p>
+                                </div>
+                            </div>
+                        ` : ''}
+                    </div>
+                `;
+                
+                modalBody.innerHTML = html;
+                
+                // Сохраняем supplyId для кнопки "Открыть в разделе поставок"
+                supplyModal.dataset.supplyId = supplyId;
+                
+            } catch (error) {
+                console.error('Ошибка загрузки поставки:', error);
+                modalBody.innerHTML = `<div class="alert alert-danger">Ошибка загрузки поставки: ${error.message}</div>`;
+            }
+        }
+        
+        // Открытие поставки в разделе поставок
+        function openSupplyInPage() {
+            const supplyModal = document.getElementById('supplyModal');
+            const supplyId = supplyModal?.dataset?.supplyId;
+            if (supplyId) {
+                const bsModal = bootstrap.Modal.getInstance(supplyModal);
+                if (bsModal) bsModal.hide();
+                window.location.href = `/supplies?supplyId=${supplyId}`;
+            }
+        }
+
+        // Отметить все уведомления как прочитанные (через localStorage)
+        function markAllNotificationsRead() {
+            const btn = document.getElementById('markAllReadBtn');
+            const listContainer = document.getElementById('notificationsList');
+            if (!listContainer) return;
+
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Обработка...';
+            }
+
+            try {
+                // Получаем все видимые уведомления
+                const notificationItems = listContainer.querySelectorAll('.notification-item');
+                let markedCount = 0;
+
+                notificationItems.forEach((item) => {
+                    const deleteBtn = item.querySelector('.btn-outline-danger');
+                    if (deleteBtn) {
+                        const onclickAttr = deleteBtn.getAttribute('onclick');
+                        if (onclickAttr) {
+                            try {
+                                // Извлекаем параметры из onclick: markNotificationReadLocal('key', supplyId, 'achievementType')
+                                const match = onclickAttr.match(/markNotificationReadLocal\('([^']+)',\s*([^,]+),\s*'([^']+)'\)/);
+                                if (match) {
+                                    const [, key, supplyIdStr, achievementType] = match;
+                                    const supplyId = supplyIdStr.trim() === 'null' ? null : parseInt(supplyIdStr);
+                                    markNotificationReadLocal(key, supplyId, achievementType);
+                                    markedCount++;
+                                }
+                            } catch (e) {
+                                console.error('Ошибка при обработке уведомления:', e);
+                            }
+                        }
+                    }
+                });
+
+                // Обновляем список и панель после небольшой задержки
+                setTimeout(() => {
+                    loadNotificationsList();
+                    loadNotifications();
+                }, 500);
+
+                if (markedCount > 0) {
+                    // Показываем сообщение об успехе
+                    setTimeout(() => {
+                        const successMsg = document.createElement('div');
+                        successMsg.className = 'alert alert-success alert-dismissible fade show';
+                        successMsg.style.marginBottom = '10px';
+                        successMsg.innerHTML = `<i class="fas fa-check-circle"></i> Скрыто ${markedCount} уведомлений<button type="button" class="btn-close" data-bs-dismiss="alert"></button>`;
+                        if (listContainer.firstChild) {
+                            listContainer.insertBefore(successMsg, listContainer.firstChild);
+                        }
+                        setTimeout(() => successMsg.remove(), 3000);
+                    }, 300);
+                }
+            } catch (error) {
+                console.error('Ошибка при отметке всех уведомлений:', error);
+                alert('Ошибка: ' + error.message);
+            } finally {
+                if (btn) {
+                    setTimeout(() => {
+                        btn.disabled = false;
+                        btn.innerHTML = '<i class="fas fa-check"></i> Скрыть все уведомления';
+                    }, 500);
+                }
+            }
+        }
+
+        // Форматирование валюты для отображения
+        function formatCurrencyValue(value) {
+            return new Intl.NumberFormat('ru-RU', {
+                style: 'currency',
+                currency: 'RUB'
+            }).format(value || 0);
+        }
+
+        // Поиск заказов
+        // Фильтрация заказов по поиску, статусу заказа и статусу оплаты
+        function filterOrders() {
+            const searchInput = document.getElementById('ordersSearchInput');
+            const searchTerm = searchInput ? searchInput.value.toLowerCase().trim() : '';
+            
+            // Получаем значения чекбоксов
+            const showCompletedCheckbox = document.getElementById('showCompletedCheckbox');
+            const showUnpaidCheckbox = document.getElementById('showUnpaidCheckbox');
+            showCompleted = showCompletedCheckbox ? showCompletedCheckbox.checked : false;
+            showUnpaid = showUnpaidCheckbox ? showUnpaidCheckbox.checked : false;
+            
+            let filteredData = ordersData;
+            
+            // Фильтрация по поиску (контрагент)
+            if (searchTerm) {
+                filteredData = filteredData.filter(order => 
+                    (order.contractor_name && order.contractor_name.toLowerCase().includes(searchTerm)) ||
+                    (order.contractor_full_name && order.contractor_full_name.toLowerCase().includes(searchTerm))
+                );
+            }
+            
+            // Фильтрация по статусу заказа
+            if (currentStatusFilter) {
+                filteredData = filteredData.filter(order => 
+                    order.status === currentStatusFilter
+                );
+            }
+            
+            // Фильтрация по статусу оплаты
+            if (currentPaymentStatusFilter) {
+                filteredData = filteredData.filter(order => 
+                    order.payment_status === currentPaymentStatusFilter
+                );
+            }
+            
+            // Фильтрация: скрыть завершенные (если чекбокс не отмечен)
+            if (!showCompleted) {
+                filteredData = filteredData.filter(order => 
+                    !order.is_completed
+                );
+            }
+            
+            // Фильтрация: скрыть полностью оплаченные (если чекбокс отмечен)
+            // Если чекбокс НЕ отмечен - показываем все (включая полностью оплаченные)
+            // Если чекбокс отмечен - скрываем только "Полностью оплаченные", показываем остальные
+            if (showUnpaid) {
+                filteredData = filteredData.filter(order => 
+                    !order.payment_status || order.payment_status !== 'Полностью'
+                );
+            }
+            
+            // Обновляем таблицу
+            if (ordersGrid) {
+                ordersGrid.setGridOption('rowData', filteredData);
+                // Автоматически подстраиваем ширину колонок после фильтрации
+                setTimeout(() => {
+                    ordersGrid.sizeColumnsToFit();
+                }, 50);
+            }
+        }
+        
+        // Генерация кнопок фильтрации на основе реальных данных
+        function generateStatusButtons() {
+            if (!ordersData || ordersData.length === 0) return;
+            
+            // Получаем уникальные статусы заказов
+            const uniqueOrderStatuses = [...new Set(ordersData.map(o => o.status).filter(s => s))];
+            const uniquePaymentStatuses = [...new Set(ordersData.map(o => o.payment_status).filter(s => s))];
+            
+            // Генерируем кнопки для статусов заказов
+            const orderStatusContainer = document.getElementById('orderStatusButtons');
+            if (orderStatusContainer) {
+                orderStatusContainer.innerHTML = '';
+                
+                // Кнопка "Все"
+                const allOrderBtn = document.createElement('button');
+                allOrderBtn.type = 'button';
+                allOrderBtn.className = 'btn btn-outline-secondary status-filter-btn order-status-btn';
+                allOrderBtn.setAttribute('data-status', '');
+                allOrderBtn.setAttribute('data-type', 'order');
+                allOrderBtn.textContent = 'Все';
+                allOrderBtn.title = 'Все статусы заказов';
+                allOrderBtn.classList.add('active'); // Активна по умолчанию
+                orderStatusContainer.appendChild(allOrderBtn);
+                
+                // Кнопки для каждого уникального статуса
+                uniqueOrderStatuses.sort().forEach(status => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'btn btn-outline-secondary status-filter-btn order-status-btn';
+                    btn.setAttribute('data-status', status);
+                    btn.setAttribute('data-type', 'order');
+                    btn.textContent = status;
+                    btn.title = status;
+                    orderStatusContainer.appendChild(btn);
+                });
+            }
+            
+            // Генерируем кнопки для статусов оплаты
+            const paymentStatusContainer = document.getElementById('paymentStatusButtons');
+            if (paymentStatusContainer) {
+                paymentStatusContainer.innerHTML = '';
+                
+                // Кнопка "Все"
+                const allPaymentBtn = document.createElement('button');
+                allPaymentBtn.type = 'button';
+                allPaymentBtn.className = 'btn btn-outline-secondary status-filter-btn payment-status-btn';
+                allPaymentBtn.setAttribute('data-status', '');
+                allPaymentBtn.setAttribute('data-type', 'payment');
+                allPaymentBtn.textContent = 'Все';
+                allPaymentBtn.title = 'Все статусы оплаты';
+                allPaymentBtn.classList.add('active'); // Активна по умолчанию
+                paymentStatusContainer.appendChild(allPaymentBtn);
+                
+                // Кнопки для каждого уникального статуса оплаты
+                uniquePaymentStatuses.sort().forEach(status => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'btn btn-outline-secondary status-filter-btn payment-status-btn';
+                    btn.setAttribute('data-status', status);
+                    btn.setAttribute('data-type', 'payment');
+                    btn.textContent = status;
+                    btn.title = status;
+                    paymentStatusContainer.appendChild(btn);
+                });
+            }
+            
+            // Привязываем обработчики событий
+            attachStatusButtonHandlers();
+        }
+        
+        // Привязка обработчиков для кнопок фильтрации
+        function attachStatusButtonHandlers() {
+            // Обработчики для статусов заказов
+            const orderStatusButtons = document.querySelectorAll('.order-status-btn');
+            orderStatusButtons.forEach(button => {
+                button.addEventListener('click', function() {
+                    // Убираем активность со всех кнопок статусов заказов
+                    orderStatusButtons.forEach(btn => btn.classList.remove('active'));
+                    
+                    // Добавляем активность к нажатой кнопке
+                    this.classList.add('active');
+                    
+                    // Устанавливаем фильтр по статусу заказа
+                    currentStatusFilter = this.getAttribute('data-status') || '';
+                    
+                    // Применяем фильтрацию
+                    filterOrders();
+                });
+            });
+            
+            // Обработчики для статусов оплаты
+            const paymentStatusButtons = document.querySelectorAll('.payment-status-btn');
+            paymentStatusButtons.forEach(button => {
+                button.addEventListener('click', function() {
+                    // Убираем активность со всех кнопок статусов оплаты
+                    paymentStatusButtons.forEach(btn => btn.classList.remove('active'));
+                    
+                    // Добавляем активность к нажатой кнопке
+                    this.classList.add('active');
+                    
+                    // Устанавливаем фильтр по статусу оплаты
+                    currentPaymentStatusFilter = this.getAttribute('data-status') || '';
+                    
+                    // Применяем фильтрацию
+                    filterOrders();
+                });
+            });
+        }
+        
+        // Старая функция для совместимости (если где-то используется)
+        function searchOrders() {
+            filterOrders();
+        }
+
+        // Открытие модального окна заказа
+        function openOrderModal(order) {
+            currentOrder = order;
+            window._allowOrderModalClose = false;
+            const modalEl = document.getElementById('orderModal');
+            const modal = new bootstrap.Modal(modalEl, { backdrop: 'static', keyboard: false });
+            modalEl.addEventListener('hide.bs.modal', function(e){
+                if (!window._allowOrderModalClose) { e.preventDefault(); }
+            }, { once: true });
+            
+            // Загружаем содержимое карточки заказа
+            loadOrderCard(order);
+            
+            modal.show();
+        }
+
+        // Загрузка карточки заказа
+        async function loadOrderCard(order) {
+            try {
+                // Для нового заказа не ходим в API, рендерим сразу
+                if (!order || order.id === null || order.id === undefined) {
+                    displayOrderCard(order || {});
+                    loadOrderItems(null); // Очищаем состав заказа для нового заказа
+                    return;
+                }
+
+                const response = await fetch(`/api/orders/${order.id}`);
+                if (response.ok) {
+                    const orderData = await response.json();
+                    // Обновляем текущий заказ актуальными данными из API
+                    currentOrder = orderData;
+                    
+                    // Убеждаемся, что coin_value и total_amount числовые
+                    if (orderData.coin_value !== undefined && orderData.coin_value !== null) {
+                        orderData.coin_value = parseFloat(orderData.coin_value) || 0;
+                    }
+                    if (orderData.total_amount !== undefined && orderData.total_amount !== null) {
+                        orderData.total_amount = parseFloat(orderData.total_amount) || 0;
+                    }
+                    
+                    displayOrderCard(orderData);
+                    // Загружаем состав заказа (это обновит суммы после загрузки позиций)
+                    loadOrderItems(order.id);
+                    // Автоматически загружаем данные отслеживания, если номер указан
+                    if (orderData.tracking_number && orderData.tracking_number.trim() && orderData.tracking_number.trim() !== '-') {
+                        setTimeout(() => {
+                            refreshTracking(orderData.id);
+                        }, 500); // Небольшая задержка, чтобы модалка успела отрендериться
+                    }
+                } else {
+                    // Если API не вернул данные, используем исходные данные заказа
+                    console.warn('Не удалось загрузить данные заказа из API, используем данные из таблицы');
+                    displayOrderCard(order);
+                    loadOrderItems(order.id);
+                    // Автоматически загружаем данные отслеживания, если номер указан
+                    if (order.tracking_number && order.tracking_number.trim() && order.tracking_number.trim() !== '-') {
+                        setTimeout(() => {
+                            refreshTracking(order.id);
+                        }, 500);
+                    }
+                }
+            } catch (error) {
+                console.error('Ошибка загрузки карточки заказа:', error);
+                // При ошибке используем исходные данные заказа
+                displayOrderCard(order);
+                if (order.id) {
+                    loadOrderItems(order.id);
+                    // Автоматически загружаем данные отслеживания, если номер указан
+                    if (order.tracking_number && order.tracking_number.trim() && order.tracking_number.trim() !== '-') {
+                        setTimeout(() => {
+                            refreshTracking(order.id);
+                        }, 500);
+                    }
+                }
+            }
+        }
+
+        // Загрузка состава заказа
+        async function loadOrderItems(orderId) {
+            if (!orderId) {
+                const tbody = document.getElementById('orderItemsBody');
+                if (tbody) {
+                    tbody.innerHTML = '<tr class="text-muted"><td colspan="5" class="text-center">Нет позиций</td></tr>';
+                }
+                updateOrderItemsTotal();
+                return;
+            }
+
+            try {
+                const response = await fetch(`/api/orders/${orderId}/items`);
+                if (response.ok) {
+                    const items = await response.json();
+                    renderOrderItems(items);
+                    // Обновляем суммы после загрузки позиций
+                    setTimeout(() => {
+                        updateOrderItemsTotal();
+                    }, 100);
+                } else {
+                    console.error('Ошибка загрузки состава заказа:', response.statusText);
+                    renderOrderItems([]);
+                    updateOrderItemsTotal();
+                }
+            } catch (error) {
+                console.error('Ошибка при загрузке состава заказа:', error);
+                renderOrderItems([]);
+            }
+        }
+
+        // Отображение состава заказа
+        function renderOrderItems(items) {
+            const tbody = document.getElementById('orderItemsBody');
+            if (!tbody) return;
+
+            if (!items || items.length === 0) {
+                tbody.innerHTML = '<tr class="text-muted"><td colspan="4" class="text-center">Нет позиций</td></tr>';
+                updateOrderItemsTotal();
+                return;
+            }
+
+            tbody.innerHTML = items.map(item => {
+                const description = item.coin_description || '';
+                const quantity = item.quantity || 0;
+                const totalPrice = parseFloat(item.total_price || 0);
+                
+                return `
+                    <tr data-item-id="${item.id}">
+                        <td>
+                            <input type="text" class="form-control form-control-sm" 
+                                value="${description}" 
+                                placeholder="Наименование"
+                                onchange="updateOrderItem(${item.id}, 'coin_description', this.value)">
+                        </td>
+                        <td>
+                            <input type="number" class="form-control form-control-sm" 
+                                value="${quantity}" 
+                                placeholder="0" min="0" 
+                                onchange="updateOrderItemQty(${item.id}, this.value)">
+                        </td>
+                        <td>
+                            <input type="text" class="form-control form-control-sm" 
+                                value="${totalPrice.toFixed(2)}" 
+                                readonly data-item-total="${item.id}" data-raw-value="${totalPrice}">
+                        </td>
+                        <td>
+                            <input type="checkbox" class="form-check-input" data-item-id="${item.id}">
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+            
+            // Обновляем суммы после рендеринга
+            setTimeout(() => {
+                updateOrderItemsTotal();
+            }, 50);
+        }
+
+        // Отображение карточки заказа
+        function displayOrderCard(order) {
+            console.log('displayOrderCard вызвана с order:', {
+                id: order.id,
+                contractor_id: order.contractor_id,
+                contractor_name: order.contractor_name
+            });
+            
+            const content = document.getElementById('orderCardContent');
+            // Обновляем заголовок модалки: «Заказ №{ID}» или «Новый заказ»
+            const titleEl = document.querySelector('#orderModal .modal-title');
+            if (titleEl) {
+                const titleText = (order && order.id) ? `Заказ №${order.id}` : 'Новый заказ';
+                titleEl.innerHTML = `<i class="fas fa-shopping-cart"></i> ${titleText}`;
+            }
+            
+            // Обновляем футер модалки: добавляем кнопку "Удалить заказ" в левый угол (только для существующих заказов)
+            const footerEl = document.querySelector('#orderModal .modal-footer');
+            if (footerEl && order && order.id) {
+                // Проверяем, нет ли уже кнопки удаления
+                let deleteBtn = footerEl.querySelector('.btn-danger');
+                if (!deleteBtn) {
+                    // Создаем кнопку удаления
+                    deleteBtn = document.createElement('button');
+                    deleteBtn.type = 'button';
+                    deleteBtn.className = 'btn btn-danger me-auto';
+                    deleteBtn.innerHTML = '<i class="fas fa-trash"></i> Удалить заказ';
+                    deleteBtn.onclick = () => deleteOrderFromCard(order.id);
+                    // Вставляем в начало футера (левый угол)
+                    footerEl.insertBefore(deleteBtn, footerEl.firstChild);
+                } else {
+                    // Обновляем onclick для существующей кнопки
+                    deleteBtn.onclick = () => deleteOrderFromCard(order.id);
+                }
+                deleteBtn.style.display = 'block';
+            } else if (footerEl && (!order || !order.id)) {
+                // Скрываем кнопку удаления для новых заказов
+                const deleteBtn = footerEl.querySelector('.btn-danger');
+                if (deleteBtn) {
+                    deleteBtn.style.display = 'none';
+                }
+            }
+            
+            // Определяем условия для отображения элементов
+            const showCompletionCheckboxes = order.status === 'Получен' && order.payment_status === 'Полностью';
+            const showInstallmentBlock = order.payment_status === 'Рассрочка';
+            const showProblemTab = !!order.has_problem;
+            
+            content.innerHTML = `
+                <div class="row">
+                    <!-- Левая колонка - Детали заказа -->
+                    <div class="col-md-6">
+                        <div class="mb-3">
+                            <div class="row">
+                                <div class="col-auto">
+                                    <label class="form-label d-block">Аватар</label>
+                                    <img src="${order.contractor_avatar || getDefaultAvatar(order.contractor_name)}" 
+                                         alt="Аватар покупателя" 
+                                         class="border border-2 rounded" 
+                                         style="width: 80px; height: 80px; cursor: pointer; object-fit: cover; background: #f0f0f0;"
+                                         onclick="openContractorModal(${order.contractor_id ? order.contractor_id : 'null'})"
+                                         data-contractor-id="${order.contractor_id || ''}"
+                                         data-order-id="${order.id || ''}"
+                                         onerror="this.src=getDefaultAvatar('${order.contractor_name || ''}')">
+                                </div>
+                                <div class="col-9">
+                                    <label class="form-label">Покупатель</label>
+                                    <div class="dropdown" id="contractorDropdown">
+                                        <div class="input-group" data-bs-toggle="dropdown" aria-expanded="false">
+                                            <input type="text" class="form-control" value="${order.contractor_name || ''}" id="contractorName" oninput="filterContractors()" onfocus="showContractorDropdown()">
+                                            <button class="btn btn-outline-secondary dropdown-toggle" type="button" onclick="toggleContractorDropdown()">
+                                                <i class="fas fa-chevron-down"></i>
+                                            </button>
+                                        </div>
+                                        <ul class="dropdown-menu w-100" id="contractorMenu"></ul>
+                                    </div>
+                                </div>
+                                <div class="col-3">
+                                    <label class="form-label">№ сделки</label>
+                                    <input type="text" class="form-control" value="${order.item_number || ''}" id="dealNumber" onfocus="autofillDealNumberIfEmpty()">
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="mb-3">
+                            <div class="row">
+                                <div class="col-4">
+                                    <label class="form-label">Количество монет</label>
+                                    <input type="number" class="form-control" value="${order.quantity || 0}" readonly>
+                                </div>
+                                <div class="col-4">
+                                    <label class="form-label">Стоимость монет</label>
+                                    <input type="text" class="form-control" id="coinValueField" value="${formatCurrency(order.coin_value || order.calculated_coin_value || 0)}" readonly>
+                                </div>
+                                <div class="col-4">
+                                    <label class="form-label">Стоимость доставки</label>
+                                    <input type="text" class="form-control" value="${order.delivery_cost || 0}">
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Второй ряд: Скидка (2/12), Итого (4/12), Оплачен (6/12) -->
+                        <div class="mb-3">
+                            <div class="row">
+                                <div class="col-2">
+                                    <label class="form-label">Скидка</label>
+                                    <div class="input-group">
+                                        <input type="text" class="form-control" value="${order.discount || ''}">
+                                        <span class="input-group-text">%</span>
+                                    </div>
+                                </div>
+                                <div class="col-4">
+                                    <label class="form-label"><strong>ИТОГО:</strong></label>
+                                    <input type="text" class="form-control" id="totalAmountField" value="${formatCurrency(calculateTotal(order))}" readonly>
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label">Оплачен</label>
+                                    <select class="form-select" id="paymentStatus">
+                                        <option value="Не оплачен" ${order.payment_status === 'Не оплачен' ? 'selected' : ''}>Не оплачен</option>
+                                        <option value="Ожидание оплаты" ${order.payment_status === 'Ожидание оплаты' ? 'selected' : ''}>Ожидание оплаты</option>
+                                        <option value="Пост оплата" ${order.payment_status === 'Пост оплата' ? 'selected' : ''}>Пост оплата</option>
+                                        <option value="Рассрочка" ${order.payment_status === 'Рассрочка' ? 'selected' : ''}>Рассрочка</option>
+                                        <option value="Полностью" ${order.payment_status === 'Полностью' ? 'selected' : ''}>Полностью</option>
+                                        <option value="Частично" ${order.payment_status === 'Частично' ? 'selected' : ''}>Частично</option>
+                                    </select>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Третий ряд: Статус сделки (8/12), Изменен (4/12) -->
+                        <div class="mb-3">
+                            <div class="row">
+                                <div class="col-8">
+                                    <label class="form-label">Статус сделки</label>
+                                    <select class="form-select" id="orderStatus">
+                                        <option value="Копит" ${order.status === 'Копит' ? 'selected' : ''}>Копит</option>
+                                        <option value="Скан" ${order.status === 'Скан' ? 'selected' : ''}>Скан</option>
+                                        <option value="Жду решения" ${order.status === 'Жду решения' ? 'selected' : ''}>Жду решения</option>
+                                        <option value="Расписать" ${order.status === 'Расписать' ? 'selected' : ''}>Расписать</option>
+                                        <option value="Собрать" ${order.status === 'Собрать' ? 'selected' : ''}>Собрать</option>
+                                        <option value="Упаковать" ${order.status === 'Упаковать' ? 'selected' : ''}>Упаковать</option>
+                                        <option value="Готов к отправке" ${order.status === 'Готов к отправке' ? 'selected' : ''}>Готов к отправке</option>
+                                        <option value="Встреча" ${order.status === 'Встреча' ? 'selected' : ''}>Встреча</option>
+                                        <option value="В пути" ${order.status === 'В пути' ? 'selected' : ''}>В пути</option>
+                                        <option value="Доставлен" ${order.status === 'Доставлен' ? 'selected' : ''}>Доставлен</option>
+                                        <option value="Получен" ${order.status === 'Получен' ? 'selected' : ''}>Получен</option>
+                                        <option value="Отказ" ${order.status === 'Отказ' ? 'selected' : ''}>Отказ</option>
+                                        <option value="Проблема" ${order.status === 'Проблема' ? 'selected' : ''}>Проблема</option>
+                                    </select>
+                                </div>
+                                <div class="col-4">
+                                    <label class="form-label">Изменен</label>
+                                    <div class="input-group">
+                                        <input type="text" class="form-control" value="${formatOrderDate(order.updated_at || order.created_at || order.status_date || '')}" readonly>
+                                        <button class="btn btn-outline-secondary" type="button" disabled>
+                                            <i class="fas fa-calendar"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Четвертый ряд: ID сделки (4/12), Посмотреть на сайте (2/12), Номер отслеживания (6/12) -->
+                        <div class="mb-3">
+                            <div class="row">
+                                <div class="col-4">
+                                    <label class="form-label">ID сделки</label>
+                                    <input type="text" class="form-control" value="${order.ucoin_order_id || ''}" id="ucoinOrderId">
+                                </div>
+                                <div class="col-2">
+                                    <label class="form-label">Сайт</label>
+                                    <button type="button" class="btn btn-outline-primary w-100 d-flex align-items-center justify-content-center" style="height: 38px; padding: 0.5rem;" onclick="openOrderOnPlatform()" title="Посмотреть на сайте">
+                                        <img id="platformLogo" src="${(order.trading_platform_logo || currentOrder?.trading_platform_logo) || '/static/images/platforms/ucoin.png'}" alt="logo" style="width: 24px; height: 24px; object-fit: contain; margin: 0 auto;">
+                                    </button>
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label">Номер отслеживания</label>
+                                    <input type="text" class="form-control" value="${order.tracking_number || ''}" id="trackingNumber" onchange="updateTrackingBlock()" onblur="updateTrackingBlock()">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Отслеживание отправлений -->
+                        <div class="mb-3" id="orderTrackingBlock">
+                            ${getOrderTrackingHTML(order, window.currentCdekData)}
+                        </div>
+                        
+                        <!-- Импорт заказа из Excel -->
+                        <div class="mb-3">
+                            <label class="form-label"><strong>Импорт заказа из Excel</strong></label>
+                            <div class="d-flex gap-2 mb-2 align-items-center">
+                                <input type="file" id="excelImportInput2" accept=".xlsx,.xls" style="display: none;" onchange="handleExcelFileSelectFromOrder(event)">
+                                <button class="btn btn-outline-success btn-sm" onclick="document.getElementById('excelImportInput2').click()">
+                                    <i class="fas fa-file-excel"></i> Выбрать файл
+                                </button>
+                                <span id="excelFileName" class="small text-muted ms-2"></span>
+                            </div>
+                        </div>
+                        
+                        <div class="mb-3" id="completionBlock" style="display: none;">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="completedCheckbox" ${order.is_completed ? 'checked' : ''}>
+                                <label class="form-check-label" for="completedCheckbox">Завершен</label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="problemCheckbox" ${order.has_problem ? 'checked' : ''} onchange="toggleProblemTab()">
+                                <label class="form-check-label" for="problemCheckbox">С проблемой</label>
+                            </div>
+                        </div>
+                        
+                        ${showInstallmentBlock ? `
+                        <div class="mb-3">
+                            <label class="form-label">Рассрочка</label>
+                            <div class="mb-2">
+                                <label class="form-label">Дата погашения</label>
+                                <div class="input-group">
+                                    <input type="text" class="form-control" value="${order.payment_due_date || ''}">
+                                    <button class="btn btn-outline-secondary" type="button">
+                                        <i class="fas fa-calendar"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="mb-2">
+                                <label class="form-label">Внесено</label>
+                                <input type="text" class="form-control" value="${order.paid_amount || 0}">
+                            </div>
+                            <div class="mb-2">
+                                <label class="form-label">Осталось</label>
+                                <input type="text" class="form-control" value="${order.owed_amount || 0}" readonly>
+                            </div>
+                        </div>
+                        ` : ''}
+                    </div>
+                    
+                    <!-- Правая колонка - Вкладки -->
+                    <div class="col-md-6">
+                        <ul class="nav nav-tabs" id="orderTabs" role="tablist">
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link active" id="items-tab" data-bs-toggle="tab" data-bs-target="#items" type="button" role="tab">
+                                    Состав заказа
+                                </button>
+                            </li>
+                            ${showInstallmentBlock ? `
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link" id="installment-tab" data-bs-toggle="tab" data-bs-target="#installment" type="button" role="tab">
+                                    Рассрочка
+                                </button>
+                            </li>
+                            ` : ''}
+                            <li class="nav-item" role="presentation" id="problemTabNav" style="display: ${showProblemTab ? 'block' : 'none'};">
+                                <button class="nav-link" id="problem-tab" data-bs-toggle="tab" data-bs-target="#problem" type="button" role="tab">Проблема</button>
+                            </li>
+                            <li class="nav-item" role="presentation">
+                                <button class="nav-link" id="comments-tab" data-bs-toggle="tab" data-bs-target="#comments" type="button" role="tab">
+                                    Комментарии
+                                </button>
+                            </li>
+                        </ul>
+                        
+                        <div class="tab-content" id="orderTabContent">
+                            <div class="tab-pane fade show active" id="items" role="tabpanel">
+                                <div class="mt-3">
+                                    <div class="d-flex justify-content-between align-items-center mb-2">
+                                        <h6>Состав заказа</h6>
+                                        <div class="btn-group btn-group-sm">
+                                            <button class="btn btn-outline-primary" onclick="addOrderItemRow()">Добавить</button>
+                                            <button class="btn btn-outline-danger" onclick="removeSelectedOrderItemRows()">Удалить</button>
+                                        </div>
+                                    </div>
+                                    <div class="table-responsive">
+                                        <table class="table table-sm" id="orderItemsTable">
+                                            <thead>
+                                                <tr>
+                                                    <th style="width: 50%">Наименование</th>
+                                                    <th style="width: 20%">Количество</th>
+                                                    <th style="width: 25%">Сумма</th>
+                                                    <th style="width: 5%"></th>
+                                                </tr>
+                                            </thead>
+                                            <tbody id="orderItemsBody">
+                                                <tr class="text-muted"><td colspan="4" class="text-center">Нет позиций</td></tr>
+                                            </tbody>
+                                            <tfoot>
+                                                <tr>
+                                                    <th colspan="2" class="text-end">Итого:</th>
+                                                    <th id="orderItemsTotal">0,00</th>
+                                                    <th></th>
+                                                </tr>
+                                            </tfoot>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            ${showInstallmentBlock ? `
+                            <div class="tab-pane fade" id="installment" role="tabpanel">
+                                <div class="mt-3">
+                                    <h6>Платежи по рассрочке</h6>
+                                    <div class="table-responsive">
+                                        <table class="table table-sm">
+                                            <thead>
+                                                <tr>
+                                                    <th>Дата</th>
+                                                    <th>Сумма</th>
+                                                    <th>Остаток</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                <tr>
+                                                    <td colspan="3" class="text-center text-muted">Нет платежей</td>
+                                                </tr>
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+                            ` : ''}
+                            
+                            <div class="tab-pane fade" id="problem" role="tabpanel" style="display: ${showProblemTab ? 'block' : 'none'};">
+                                <div class="mt-3">
+                                    <h6>Описание проблемы</h6>
+                                    <textarea class="form-control" rows="4" id="problemDescription" placeholder="Опишите проблему...">${order.problem_description || ''}</textarea>
+                                </div>
+                            </div>
+
+                            <div class="tab-pane fade" id="comments" role="tabpanel">
+                                <div class="mt-3">
+                                    <h6>Комментарии</h6>
+                                    <textarea class="form-control" rows="3" id="orderComments">${order.notes || ''}</textarea>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+
+            // Инициализируем меню контрагентов
+            renderContractorMenu();
+            // Навешиваем обработчики статусов для показа чекбоксов
+            document.getElementById('orderStatus')?.addEventListener('change', updateCompletionVisibility);
+            document.getElementById('paymentStatus')?.addEventListener('change', updateCompletionVisibility);
+            // Обновляем видимость чекбоксов сразу после загрузки карточки
+            updateCompletionVisibility();
+            
+            // Настраиваем обработчик импорта Excel в карточке заказа
+            const excelFileInput = document.getElementById('excelFileInput');
+            if (excelFileInput) {
+                excelFileInput.onchange = function(e) {
+                    const file = e.target.files[0];
+                    if (file) {
+                        document.getElementById('excelFileName').textContent = file.name;
+                        importOrderFromExcelFile(file);
+                    }
+                };
+            }
+            
+            console.log('order-card version: 2025-11-01-01');
+            // Загружаем данные отслеживания, если есть номер
+            loadTrackingInfo();
+        }
+
+        // Отрисовка элементов меню контрагентов под текущий ввод
+        function renderContractorMenu(filter = '') {
+            const menu = document.getElementById('contractorMenu');
+            if (!menu) return;
+            const term = (filter || document.getElementById('contractorName')?.value || '').toLowerCase();
+            const list = contractorsCache
+                .filter(c => !term || (c.login && c.login.toLowerCase().includes(term)) || (c.full_name && c.full_name.toLowerCase().includes(term)))
+                .slice(0, 30);
+            if (list.length === 0) {
+                menu.innerHTML = '<li class="dropdown-item text-muted">Ничего не найдено</li>';
+                return;
+            }
+            menu.innerHTML = list.map(c => `
+                <li>
+                    <a class="dropdown-item" href="#" onclick="selectContractorById(${c.id}); return false;">
+                        ${c.login || ''}${c.full_name ? ' — ' + c.full_name : ''}
+                    </a>
+                </li>`).join('');
+        }
+
+        function filterContractors() {
+            renderContractorMenu();
+        }
+
+        function showContractorDropdown() {
+            const dd = document.getElementById('contractorDropdown');
+            if (!dd) return;
+            const dropdown = new bootstrap.Dropdown(dd.querySelector('[data-bs-toggle="dropdown"]'));
+            dropdown.show();
+            renderContractorMenu();
+        }
+
+        function toggleContractorDropdown() {
+            const dd = document.getElementById('contractorDropdown');
+            if (!dd) return;
+            const dropdown = new bootstrap.Dropdown(dd.querySelector('[data-bs-toggle="dropdown"]'));
+            dropdown.toggle();
+            renderContractorMenu();
+        }
+
+        function selectContractorById(contractorId) {
+            const contractor = contractorsCache.find(c => c.id === contractorId);
+            if (!contractor) return;
+            const nameInput = document.getElementById('contractorName');
+            if (nameInput) nameInput.value = contractor.login || contractor.full_name || '';
+            // Обновляем текущий заказ
+            currentOrder = currentOrder || {};
+            currentOrder.contractor_id = contractor.id;
+            currentOrder.contractor_name = contractor.login || contractor.full_name || '';
+            // Аватар
+            const avatarImg = document.querySelector('#orderModal img[alt="Аватар покупателя"]');
+            if (avatarImg) {
+                avatarImg.src = contractor.avatar_url || '/static/images/platforms/default.svg';
+                avatarImg.setAttribute('onclick', `openContractorModal(${contractor.id})`);
+            }
+            // Площадка (логотип и маска заказа)
+            currentOrder.trading_platform_logo = contractor.trading_platform_logo || '/static/images/platforms/ucoin.png';
+            currentOrder.order_url_mask = contractor.order_url_mask || 'https://ru.ucoin.net/swap-mgr/?sid={ID}';
+            // Автозаполнение № сделки, если пуст
+            autofillDealNumberIfEmpty();
+        }
+
+        async function autofillDealNumberIfEmpty() {
+            const input = document.getElementById('dealNumber');
+            const name = document.getElementById('contractorName')?.value || '';
+            if (!input || input.value) return;
+            if (!name) return;
+            try {
+                // Берём список всех заказов и находим макс № сделки по покупателю
+                const resp = await fetch('/api/orders');
+                if (!resp.ok) return;
+                const orders = await resp.json();
+                const same = orders.filter(o => (o.contractor_name || '') === name);
+                const nums = same.map(o => parseInt(o.deal_number, 10)).filter(n => !isNaN(n));
+                const next = (nums.length ? Math.max(...nums) : 0) + 1;
+                input.value = String(next);
+            } catch (e) {
+                console.error('autofillDealNumberIfEmpty error:', e);
+            }
+        }
+
+        function updateCompletionVisibility() {
+            const status = document.getElementById('orderStatus')?.value;
+            const pay = document.getElementById('paymentStatus')?.value;
+            const block = document.getElementById('completionBlock');
+            if (!block) return;
+            const visible = status === 'Получен' && pay === 'Полностью';
+            block.style.display = visible ? 'block' : 'none';
+            if (!visible) {
+                // Скрываем вкладку "Проблема" если она была открыта
+                const problemTabNav = document.getElementById('problemTabNav');
+                const problemPane = document.getElementById('problem');
+                if (problemTabNav) problemTabNav.style.display = 'none';
+                if (problemPane) problemPane.style.display = 'none';
+                
+                // Сбрасываем чекбоксы
+                const problemCheckbox = document.getElementById('problemCheckbox');
+                const completedCheckbox = document.getElementById('completedCheckbox');
+                if (problemCheckbox) problemCheckbox.checked = false;
+                if (completedCheckbox) completedCheckbox.checked = false;
+            }
+        }
+
+        function toggleProblemTab() {
+            const checked = document.getElementById('problemCheckbox')?.checked;
+            const problemTabNav = document.getElementById('problemTabNav');
+            const problemPane = document.getElementById('problem');
+            if (problemTabNav) problemTabNav.style.display = checked ? 'block' : 'none';
+            if (problemPane) problemPane.style.display = checked ? 'block' : 'none';
+        }
+
+        function openOrderOnPlatform() {
+            const id = document.getElementById('ucoinOrderId')?.value || '';
+            const mask = (currentOrder && currentOrder.order_url_mask) || 'https://ru.ucoin.net/swap-mgr/?sid={ID}';
+            if (!id) { alert('ID сделки не указан'); return; }
+            const url = mask.replace('{ID}', encodeURIComponent(id));
+            window.open(url, '_blank');
+        }
+
+        async function loadTrackingInfo() {
+            const num = document.getElementById('trackingNumber')?.value?.trim();
+            const box = document.getElementById('trackingInfo');
+            if (!box) return;
+            if (!num) { box.textContent = 'Нет данных по отслеживанию.'; return; }
+            box.textContent = 'Запрашиваю статус...';
+            try {
+                // Передаем order_id если есть
+                let url = `/api/tracking?number=${encodeURIComponent(num)}`;
+                if (currentOrder && currentOrder.id) {
+                    url += `&order_id=${currentOrder.id}`;
+                }
+                
+                const resp = await fetch(url);
+                let data;
+                if (!resp.ok) {
+                    const txt = await resp.text();
+                    throw new Error(txt || 'api error');
+                }
+                data = await resp.json();
+                console.log('DEBUG loadTrackingInfo получен ответ:', data);
+                const events = (data.events || []).map(e => `
+                    <div>• ${e.date}: ${e.text}</div>
+                `).join('');
+                
+                // Форматируем статус с учетом ошибок
+                let statusDisplay = data.status || 'unknown';
+                if (data.status_code === 410 || data.error) {
+                    // Показываем ошибку, если есть
+                    const errorText = data.error || 'Не найден (410)';
+                    statusDisplay = `<span style="color: #dc3545;">${errorText}</span>`;
+                } else if (statusDisplay === 'unknown') {
+                    statusDisplay = '<span style="color: #ffc107;">Не определен</span>';
+                } else {
+                    statusDisplay = `<b>${statusDisplay}</b>`;
+                }
+                
+                box.innerHTML = `Номер: <b>${data.number}</b><br>Перевозчик: <b>${data.carrier}</b><br>Статус: ${statusDisplay}${events ? '<hr>'+events : ''}`;
+                
+                // Если статус изменился, обновляем данные заказа
+                if (data.status_changed && currentOrder) {
+                    // Перезагружаем данные заказа чтобы получить обновленный статус
+                    if (currentOrder.id) {
+                        loadOrderCard(currentOrder.id);
+                    }
+                }
+            } catch (e) {
+                box.textContent = 'Ошибка обновления статуса: ' + (e?.message || e);
+            }
+        }
+
+        function updateTrackingFromApi() { loadTrackingInfo(); }
+
+        // Создание нового заказа
+        function createOrder() {
+            const newOrder = {
+                id: null,
+                created_at: new Date().toISOString().split('T')[0],
+                contractor_name: '',
+                status: 'Новый',
+                payment_status: 'Не оплачен',
+                delivery_status: 'Не отправлен',
+                total_amount: 0
+            };
+            openOrderModal(newOrder);
+        }
+
+        // Редактирование заказа
+        function editOrder(orderId) {
+            const order = ordersData.find(o => o.id === orderId);
+            if (order) {
+                openOrderModal(order);
+            }
+        }
+
+        // Удаление заказа
+        async function deleteOrder(orderId) {
+            if (confirm('Вы уверены, что хотите удалить этот заказ?')) {
+                try {
+                    const response = await fetch(`/api/orders/${orderId}`, {
+                        method: 'DELETE'
+                    });
+                    
+                    if (response.ok) {
+                        await loadDashboardData();
+                    } else {
+                        alert('Ошибка при удалении заказа');
+                    }
+                } catch (error) {
+                    console.error('Ошибка удаления заказа:', error);
+                    alert('Ошибка при удалении заказа');
+                }
+            }
+        }
+
+        // Удаление заказа из карточки (с закрытием модального окна)
+        async function deleteOrderFromCard(orderId) {
+            if (confirm('Вы точно хотите удалить этот заказ? Это действие нельзя отменить.')) {
+                try {
+                    const response = await fetch(`/api/orders/${orderId}`, {
+                        method: 'DELETE'
+                    });
+                    
+                    if (response.ok) {
+                        // Закрываем модальное окно
+                        const modal = bootstrap.Modal.getInstance(document.getElementById('orderModal'));
+                        if (modal) {
+                            modal.hide();
+                        }
+                        // Обновляем данные
+                        await loadDashboardData();
+                        alert('Заказ успешно удален');
+                    } else {
+                        const errorData = await response.json().catch(() => ({ error: 'Неизвестная ошибка' }));
+                        alert(`Ошибка при удалении заказа: ${errorData.error || 'Неизвестная ошибка'}`);
+                    }
+                } catch (error) {
+                    console.error('Ошибка удаления заказа:', error);
+                    alert('Ошибка при удалении заказа');
+                }
+            }
+        }
+
+        // Сохранение заказа
+        async function saveOrder() {
+            if (!currentOrder) return;
+            const btn = document.getElementById('saveOrderBtn');
+            const spn = document.getElementById('saveSpinner');
+            try {
+                if (btn) btn.disabled = true; if (spn) spn.classList.remove('d-none');
+                
+                // Собираем данные из формы перед отправкой
+                const orderData = {
+                    ...currentOrder,
+                    item_number: document.getElementById('dealNumber')?.value || currentOrder.item_number || '',
+                    status: document.getElementById('orderStatus')?.value || currentOrder.status,
+                    payment_status: document.getElementById('paymentStatus')?.value || currentOrder.payment_status,
+                    tracking_number: document.getElementById('trackingNumber')?.value?.trim() || '',
+                    is_completed: document.getElementById('completedCheckbox')?.checked || false,
+                    has_problem: document.getElementById('problemCheckbox')?.checked || false,
+                    problem_description: document.getElementById('problemDescription')?.value || ''
+                };
+                
+                const method = currentOrder.id ? 'PUT' : 'POST';
+                const url = currentOrder.id ? `/api/orders/${currentOrder.id}` : '/api/orders';
+                const response = await fetch(url, {
+                    method: method,
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(orderData)
+                });
+                if (response.ok) {
+                    // Обновляем currentOrder с сохраненными данными
+                    const savedOrder = await response.json();
+                    if (savedOrder) {
+                        currentOrder = savedOrder;
+                    }
+                    
+                    // Обновляем блок отслеживания после сохранения
+                    updateTrackingBlock();
+                    
+                    await loadDashboardData();
+                    window._allowOrderModalClose = true;
+                    bootstrap.Modal.getInstance(document.getElementById('orderModal')).hide();
+                    window._allowOrderModalClose = false;
+                } else {
+                    const errorText = await response.text();
+                    alert('Ошибка при сохранении заказа: ' + errorText);
+                }
+            } catch (error) {
+                console.error('Ошибка сохранения заказа:', error);
+                alert('Ошибка при сохранении заказа');
+            } finally {
+                if (btn) btn.disabled = false; if (spn) spn.classList.add('d-none');
+            }
+        }
+
+        // Импорт Excel
+        function importExcel() {
+            alert('Функция импорта Excel будет реализована в следующих версиях');
+        }
+
+        // Экспорт заказов
+        function exportOrders() {
+            alert('Функция экспорта заказов будет реализована в следующих версиях');
+        }
+        
+        // Обработка выбора Excel файла для импорта с главной страницы (создание нового заказа)
+        function handleExcelFileSelectFromMain(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            // Показываем прогресс
+            const btn = event.target.closest('.text-center')?.querySelector('button');
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Импорт...';
+            }
+            
+            // Отправляем файл на сервер для создания нового заказа
+            const formData = new FormData();
+            formData.append('file', file);
+            
+            fetch('/api/orders/import-excel', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    alert(`Заказ успешно импортирован!\nID заказа: ${data.order_id}`);
+                    // Перезагружаем данные дашборда
+                    loadDashboardData();
+                } else {
+                    alert('Ошибка импорта: ' + (data.error || 'Неизвестная ошибка'));
+                }
+            })
+            .catch(error => {
+                console.error('Ошибка импорта:', error);
+                alert('Ошибка при импорте файла');
+            })
+            .finally(() => {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="fas fa-file-excel"></i> Импорт заказа из Excel';
+                }
+                event.target.value = '';
+            });
+        }
+        
+        // Обработка выбора Excel файла для импорта из карточки заказа (с проверками)
+        async function handleExcelFileSelectFromOrder(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            if (!currentOrder || !currentOrder.id) {
+                alert('Откройте заказ для импорта данных');
+                event.target.value = '';
+                return;
+            }
+            
+            // Извлекаем uCoin ID из имени файла
+            const filename = file.name;
+            const match = filename.match(/set99\s*\(SID\s*(\d+)\)/);
+            if (!match) {
+                alert('Не удалось определить ID заказа из имени файла');
+                event.target.value = '';
+                return;
+            }
+            
+            const fileUcoinId = match[1];
+            const currentUcoinId = currentOrder.ucoin_order_id || '';
+            
+            // Проверяем совпадение с текущим заказом
+            if (fileUcoinId !== currentUcoinId.toString()) {
+                // Это файл от другого заказа - проверяем, есть ли такой заказ в БД
+                try {
+                    const response = await fetch('/api/orders');
+                    if (response.ok) {
+                        const orders = await response.json();
+                        const existingOrder = orders.find(o => o.ucoin_order_id === fileUcoinId);
+                        
+                        if (existingOrder) {
+                            // Заказ с таким ID существует
+                            const confirmGoTo = confirm(
+                                `Этот файл относится к другому заказу (uCoin ID: ${fileUcoinId}).\n` +
+                                `В базе есть заказ #${existingOrder.id} с таким ID.\n\n` +
+                                `Перейти к заказу #${existingOrder.id}?`
+                            );
+                            
+                            if (confirmGoTo) {
+                                // Закрываем текущий модал и открываем нужный заказ
+                                bootstrap.Modal.getInstance(document.getElementById('orderModal')).hide();
+                                setTimeout(() => {
+                                    openOrderModal(existingOrder);
+                                }, 300);
+                            }
+                        } else {
+                            // Заказа с таким ID нет - предлагаем создать новый
+                            const confirmCreate = confirm(
+                                `Этот файл относится к другому заказу (uCoin ID: ${fileUcoinId}).\n` +
+                                `Заказа с таким ID в базе нет.\n\n` +
+                                `Создать новый заказ из этого файла?`
+                            );
+                            
+                            if (confirmCreate) {
+                                // Создаем новый заказ из файла
+                                const formData = new FormData();
+                                formData.append('file', file);
+                                
+                                const importResponse = await fetch('/api/orders/import-excel', {
+                                    method: 'POST',
+                                    body: formData
+                                });
+                                
+                                const importData = await importResponse.json();
+                                
+                                if (importData.success) {
+                                    alert(`Новый заказ успешно создан!\nID заказа: ${importData.order_id}`);
+                                    loadDashboardData();
+                                    
+                                    // Закрываем текущий модал и открываем новый заказ
+                                    bootstrap.Modal.getInstance(document.getElementById('orderModal')).hide();
+                                    setTimeout(async () => {
+                                        const orderResponse = await fetch(`/api/orders/${importData.order_id}`);
+                                        if (orderResponse.ok) {
+                                            const newOrder = await orderResponse.json();
+                                            openOrderModal(newOrder);
+                                        }
+                                    }, 300);
+                                } else {
+                                    alert('Ошибка создания заказа: ' + (importData.error || 'Неизвестная ошибка'));
+                                }
+                            }
+                        }
+                    }
+                } catch (error) {
+                    console.error('Ошибка проверки заказов:', error);
+                    alert('Ошибка при проверке заказов');
+                }
+                
+                event.target.value = '';
+                return;
+            }
+            
+            // Если ID совпадает - импортируем данные для текущего заказа
+            const fileNameSpan = document.getElementById('excelFileName');
+            if (fileNameSpan) {
+                fileNameSpan.textContent = file.name;
+            }
+            
+            const btn = event.target.closest('.mb-3')?.querySelector('button');
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Импорт...';
+            }
+            
+            // Отправляем файл на сервер для обновления текущего заказа
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('order_id', currentOrder.id);
+            
+            fetch('/api/orders/import-excel', {
+                method: 'POST',
+                body: formData
+            })
+            .then(response => response.json())
+            .then(data => {
+                if (data.success) {
+                    alert('Данные успешно импортированы!');
+                    // Перезагружаем карточку заказа
+                    loadOrderCard(currentOrder);
+                } else {
+                    alert('Ошибка импорта: ' + (data.error || 'Неизвестная ошибка'));
+                }
+            })
+            .catch(error => {
+                console.error('Ошибка импорта:', error);
+                alert('Ошибка при импорте файла');
+            })
+            .finally(() => {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="fas fa-file-excel"></i> Выбрать файл';
+                }
+                event.target.value = '';
+                if (fileNameSpan) fileNameSpan.textContent = '';
+            });
+        }
+
+        // Обновление уведомлений
+        async function refreshNotifications() {
+            // Находим кнопку обновления и добавляем анимацию
+            const refreshBtn = document.querySelector('.notifications-actions .btn[onclick*="refreshNotifications"]');
+            const originalContent = refreshBtn?.innerHTML;
+            
+            if (refreshBtn) {
+                refreshBtn.disabled = true;
+                refreshBtn.innerHTML = '<i class="fas fa-sync-alt fa-spin"></i>';
+            }
+            
+            try {
+                // Очищаем кэш и перезагружаем
+                allNotifications = [];
+                
+                // Обновляем панель уведомлений
+                await loadNotifications();
+                
+                // Если раскрывающаяся панель открыта, обновляем и её содержимое
+                const expanded = document.getElementById('notificationsExpanded');
+                if (expanded && expanded.classList.contains('show')) {
+                    await loadNotificationsList();
+                }
+            } catch (error) {
+                console.error('Ошибка при обновлении уведомлений:', error);
+            } finally {
+                // Восстанавливаем кнопку
+                if (refreshBtn && originalContent) {
+                    setTimeout(() => {
+                        refreshBtn.disabled = false;
+                        refreshBtn.innerHTML = originalContent;
+                    }, 300);
+                }
+            }
+        }
+
+        // Очистка уведомлений (помечаем все как прочитанные)
+        async function clearNotifications() {
+            try {
+                const response = await fetch('/api/dashboard/notifications');
+                if (!response.ok) {
+                    throw new Error('Не удалось загрузить уведомления');
+                }
+                
+                const notifications = await response.json();
+                // Фильтруем информационные сообщения
+                const realNotifications = notifications.filter(n => 
+                    n.message && !n.message.includes('Система мониторинга активна')
+                );
+                
+                // Помечаем все уведомления как прочитанные
+                const markPromises = [];
+                for (const notification of realNotifications) {
+                    if (notification.supply_id && notification.achievement_type) {
+                        markPromises.push(
+                            fetch('/api/dashboard/notifications/mark-read', {
+                                method: 'POST',
+                                headers: {
+                                    'Content-Type': 'application/json'
+                                },
+                                body: JSON.stringify({
+                                    supply_id: notification.supply_id,
+                                    achievement_type: notification.achievement_type
+                                })
+                            })
+                        );
+                    }
+                }
+                
+                // Ждем завершения всех запросов
+                if (markPromises.length > 0) {
+                    await Promise.all(markPromises);
+                }
+                
+                // Обновляем отображение после задержки, чтобы сервер успел обработать изменения
+                setTimeout(() => {
+                    loadNotifications();
+                }, 500);
+            } catch (error) {
+                console.error('Ошибка при очистке уведомлений:', error);
+                alert('Ошибка при очистке уведомлений: ' + error.message);
+                // Все равно обновляем
+                setTimeout(() => {
+                    loadNotifications();
+                }, 500);
+            }
+        }
+
+        // Автоматическое обновление уведомлений
+        function startNotificationUpdates() {
+            // Обновляем уведомления каждые 30 секунд
+            setInterval(loadNotifications, 30000); // Обновление уведомлений каждые 30 секунд
+            
+            // Автоматическая проверка статусов доставки каждые 30 минут
+            async function checkAllTrackingStatuses() {
+                try {
+                    const resp = await fetch('/api/tracking/check-all', { method: 'POST' });
+                    if (resp.ok) {
+                        const data = await resp.json();
+                        console.log(`Проверка статусов: проверено ${data.checked}, обновлено ${data.updated}`);
+                        // Обновляем уведомления после проверки
+                        loadNotifications();
+                    }
+                } catch (e) {
+                    console.error('Ошибка при проверке статусов доставки:', e);
+                }
+            }
+            
+            // Запускаем сразу и потом каждые 30 минут
+            checkAllTrackingStatuses();
+            setInterval(checkAllTrackingStatuses, 30 * 60 * 1000); // 30 минут = 1800000 мс
+        }
+
+        // Открытие модального окна контрагента
+        async function openContractorModal(contractorId) {
+            console.log('openContractorModal вызвана с contractorId:', contractorId);
+            console.log('currentOrder:', currentOrder ? {
+                id: currentOrder.id,
+                contractor_id: currentOrder.contractor_id,
+                contractor_name: currentOrder.contractor_name
+            } : null);
+            
+            // Если contractorId не передан или равен null, пытаемся получить из текущего заказа
+            if (!contractorId || contractorId === 'null' || contractorId === null) {
+                console.log('contractorId не передан, ищем альтернативные источники...');
+                if (currentOrder && currentOrder.contractor_id) {
+                    contractorId = currentOrder.contractor_id;
+                    console.log('Найден contractor_id из currentOrder:', contractorId);
+                } else {
+                    // Пытаемся получить из атрибута data-contractor-id у изображения
+                    const avatarImg = document.querySelector('#orderModal img[alt="Аватар покупателя"]');
+                    if (avatarImg) {
+                        const imgContractorId = avatarImg.getAttribute('data-contractor-id');
+                        const imgOrderId = avatarImg.getAttribute('data-order-id');
+                        console.log('Аватар найден, data-contractor-id:', imgContractorId, 'data-order-id:', imgOrderId);
+                        if (imgContractorId) {
+                            contractorId = imgContractorId;
+                            console.log('Используем contractor_id из атрибута:', contractorId);
+                        } else {
+                            console.error('Не указан ID контрагента для открытия карточки');
+                            alert('Не удалось определить контрагента');
+                            return;
+                        }
+                    } else {
+                        console.error('Не найден элемент аватара');
+                        alert('Не удалось определить контрагента');
+                        return;
+                    }
+                }
+            }
+            
+            console.log('Открываем карточку контрагента с ID:', contractorId);
+            
+            const url = `/contractors?id=${encodeURIComponent(contractorId)}&embed=1`;
+            const frame = document.getElementById('contractorFrame');
+            if (frame) {
+                frame.src = url;
+            }
+            new bootstrap.Modal(document.getElementById('contractorModal'), {backdrop:'static', keyboard:false}).show();
+        }
+
+        // Открытие заказа на сайте uCoin
+        function openUcoinOrder(ucoinOrderId) {
+            if (!ucoinOrderId) {
+                alert('ID сделки не указан');
+                return;
+            }
+            
+            const url = `https://ru.ucoin.net/swap-mgr/?sid=${ucoinOrderId}`;
+            window.open(url, '_blank');
+        }
+
+        // Функция удалена - трекинг интегрирован через loadTrackingInfo() и updateTrackingFromApi()
+
+        // Закрытие модального окна заказа
+        function closeOrderModal(save = false) {
+            if (save) {
+                saveOrder();
+            } else {
+                window._allowOrderModalClose = true;
+                const modal = bootstrap.Modal.getInstance(document.getElementById('orderModal'));
+                if (modal) {
+                    modal.hide();
+                }
+                window._allowOrderModalClose = false;
+            }
+        }
+
+        // Добавление строки в таблицу состава заказа
+        // Добавление новой строки в состав заказа
+        async function addOrderItemRow() {
+            if (!currentOrder || !currentOrder.id) {
+                alert('Сначала сохраните заказ');
+                return;
+            }
+
+            try {
+                const response = await fetch(`/api/orders/${currentOrder.id}/items`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        coin_description: '',
+                        quantity: 0,
+                        unit_price: 0,
+                        total_price: 0,
+                        loan_repayment: 0,
+                        commission_share: 0
+                    })
+                });
+
+                if (response.ok) {
+                    const result = await response.json();
+                    // Перезагружаем состав заказа
+                    await loadOrderItems(currentOrder.id);
+                } else {
+                    alert('Ошибка при добавлении позиции');
+                }
+            } catch (error) {
+                console.error('Ошибка добавления позиции:', error);
+                alert('Ошибка при добавлении позиции');
+            }
+        }
+
+        // Удаление выбранных строк из таблицы состава заказа
+        async function removeSelectedOrderItemRows() {
+            if (!currentOrder || !currentOrder.id) {
+                alert('Сначала сохраните заказ');
+                return;
+            }
+
+            const tbody = document.getElementById('orderItemsBody');
+            if (!tbody) return;
+            
+            const checkboxes = tbody.querySelectorAll('input[type="checkbox"]:checked');
+            if (checkboxes.length === 0) {
+                alert('Выберите позиции для удаления');
+                return;
+            }
+
+            if (!confirm(`Удалить ${checkboxes.length} позиций?`)) {
+                return;
+            }
+
+            try {
+                const deletePromises = [];
+                checkboxes.forEach(checkbox => {
+                    const itemId = checkbox.getAttribute('data-item-id');
+                    if (itemId) {
+                        deletePromises.push(
+                            fetch(`/api/orders/${currentOrder.id}/items/${itemId}`, {
+                                method: 'DELETE'
+                            })
+                        );
+                    }
+                });
+
+                await Promise.all(deletePromises);
+                // Перезагружаем состав заказа
+                await loadOrderItems(currentOrder.id);
+            } catch (error) {
+                console.error('Ошибка удаления позиций:', error);
+                alert('Ошибка при удалении позиций');
+            }
+        }
+
+        // Обновление итоговой суммы в таблице состава заказа
+        function updateOrderItemsTotal() {
+            const tbody = document.getElementById('orderItemsBody');
+            const totalEl = document.getElementById('orderItemsTotal');
+            if (!tbody || !totalEl) return;
+            
+            let total = 0;
+            const rows = tbody.querySelectorAll('tr[data-item-id]');
+            console.log('updateOrderItemsTotal: найдено строк:', rows.length);
+            rows.forEach(row => {
+                if (row.classList.contains('text-muted')) return; // Пропускаем строку "Нет позиций"
+                
+                // Сначала пробуем взять значение из data-raw-value (более надежно)
+                const sumInput = row.querySelector('input[data-item-total]');
+                if (sumInput) {
+                    let sum = 0;
+                    // Пробуем взять из data-raw-value
+                    if (sumInput.hasAttribute('data-raw-value')) {
+                        sum = parseFloat(sumInput.getAttribute('data-raw-value')) || 0;
+                    } else {
+                        // Иначе парсим из value
+                        const valueStr = sumInput.value.replace(/\s/g, '').replace(/,/g, '.').replace(/[^\d.]/g, '');
+                        sum = parseFloat(valueStr) || 0;
+                    }
+                    console.log('  Строка:', row.dataset.itemId, 'Сумма:', sum);
+                    total += sum;
+                }
+            });
+            console.log('updateOrderItemsTotal: Итоговая сумма:', total);
+            
+            // Сохраняем значение total в локальную переменную, чтобы не потерять
+            const calculatedTotal = total;
+            
+            // Обновляем отображение итога в таблице
+            totalEl.textContent = formatCurrency(calculatedTotal);
+            
+            // Обновляем стоимость монет и итого в карточке заказа
+            if (currentOrder && calculatedTotal > 0) {
+                // Обновляем значение в currentOrder
+                currentOrder.coin_value = calculatedTotal;
+                
+                // Обновляем поле "Стоимость монет" по ID
+                const coinValueField = document.getElementById('coinValueField');
+                if (coinValueField) {
+                    console.log('ДО formatCurrency: calculatedTotal=', calculatedTotal, 'тип:', typeof calculatedTotal);
+                    const formattedValue = formatCurrency(calculatedTotal);
+                    console.log('ПОСЛЕ formatCurrency: formattedValue=', formattedValue);
+                    coinValueField.value = formattedValue;
+                    console.log('Обновлено поле Стоимость монет:', formattedValue, '(calculatedTotal:', calculatedTotal, ')');
+                } else {
+                    console.warn('Поле coinValueField не найдено!');
+                }
+                
+                // Пересчитываем итого - находим поле доставки
+                let deliveryCost = parseFloat(currentOrder.delivery_cost || 0);
+                // Ищем поле "Стоимость доставки" через поиск по label
+                const allLabels = document.querySelectorAll('label.form-label');
+                for (let label of allLabels) {
+                    if (label.textContent && label.textContent.includes('Стоимость доставки')) {
+                        const input = label.nextElementSibling;
+                        if (input && input.tagName === 'INPUT') {
+                            const value = input.value.replace(/\s/g, '').replace(',', '.').replace(/[^\d.]/g, '');
+                            deliveryCost = parseFloat(value) || 0;
+                            currentOrder.delivery_cost = deliveryCost;
+                            break;
+                        }
+                    }
+                }
+                
+                // Ищем поле скидки
+                let discount = 0;
+                for (let label of allLabels) {
+                    if (label.textContent && label.textContent.includes('Скидка')) {
+                        const inputGroup = label.nextElementSibling;
+                        if (inputGroup && inputGroup.classList.contains('input-group')) {
+                            const input = inputGroup.querySelector('input');
+                            if (input && input.value) {
+                                discount = parseFloat(String(input.value).replace('%', '').trim()) || 0;
+                                break;
+                            }
+                        } else if (inputGroup && inputGroup.tagName === 'INPUT') {
+                            discount = parseFloat(String(inputGroup.value).replace('%', '').trim()) || 0;
+                            break;
+                        }
+                    }
+                }
+                // Если не нашли в поле, берем из currentOrder
+                if (discount === 0 && currentOrder.discount) {
+                    discount = parseFloat(String(currentOrder.discount).replace('%', '').trim()) || 0;
+                }
+                
+                let discountedTotal = calculatedTotal;
+                if (discount > 0) {
+                    discountedTotal = calculatedTotal * (1 - discount / 100);
+                }
+                const finalTotal = discountedTotal + deliveryCost;
+                currentOrder.total_amount = finalTotal;
+                
+                // Обновляем поле "ИТОГО" по ID
+                const totalAmountField = document.getElementById('totalAmountField');
+                if (totalAmountField) {
+                    const formattedTotal = formatCurrency(finalTotal);
+                    totalAmountField.value = formattedTotal;
+                    console.log('Обновлено поле ИТОГО:', formattedTotal, '(finalTotal:', finalTotal, ', calculatedTotal:', calculatedTotal, ', delivery:', deliveryCost, ', discount:', discount, ')');
+                } else {
+                    console.warn('Поле totalAmountField не найдено! Проверяю DOM...');
+                    // Отладочная информация
+                    const modalContent = document.getElementById('orderCardContent');
+                    if (modalContent) {
+                        const allInputs = modalContent.querySelectorAll('input');
+                        console.log('Найдено input полей в модалке:', allInputs.length);
+                        allInputs.forEach((input, idx) => {
+                            const label = input.closest('.row')?.querySelector('label');
+                            if (label) {
+                                console.log(`  Input ${idx}: label="${label.textContent.trim()}", id="${input.id || 'нет'}"`);
+                            }
+                        });
+                    }
+                }
+            } else {
+                if (!currentOrder) {
+                    console.warn('currentOrder не установлен!');
+                } else if (calculatedTotal === 0) {
+                    console.warn('Сумма позиций равна 0, поля не обновлены');
+                }
+            }
+        }
+        
+        // Старая функция (для совместимости, если где-то используется старая логика)
+        function _old_updateOrderItemsTotal() {
+            const tbody = document.getElementById('orderItemsBody');
+            const totalEl = document.getElementById('orderItemsTotal');
+            if (!tbody || !totalEl) return;
+            
+            let total = 0;
+            const rows = tbody.querySelectorAll('tr');
+            rows.forEach(row => {
+                if (row.classList.contains('text-muted')) return; // Пропускаем строку "Нет позиций"
+                
+                const qtyInput = row.querySelector('input[type="number"]:nth-of-type(1)');
+                const priceInput = row.querySelector('input[type="number"]:nth-of-type(2)');
+                const sumInput = row.querySelector('input[type="text"]');
+                
+                if (qtyInput && priceInput && sumInput) {
+                    const qty = parseFloat(qtyInput.value) || 0;
+                    const price = parseFloat(priceInput.value) || 0;
+                    const sum = qty * price;
+                    sumInput.value = sum.toFixed(2);
+                    total += sum;
+                }
+            });
+            
+            totalEl.textContent = total.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        }
+
+        // Обновление позиции заказа
+        async function updateOrderItem(itemId, field, value) {
+            if (!currentOrder || !currentOrder.id) return;
+            
+            const row = document.querySelector(`tr[data-item-id="${itemId}"]`);
+            if (!row) return;
+
+            const data = {
+                coin_description: row.querySelector('input[type="text"]')?.value || '',
+                quantity: parseFloat(row.querySelector('input[type="number"]:nth-of-type(1)')?.value) || 0,
+                unit_price: parseFloat(row.querySelector('input[type="number"]:nth-of-type(2)')?.value) || 0,
+                total_price: 0,
+                loan_repayment: 0,
+                commission_share: 0
+            };
+
+            // Пересчитываем total_price
+            data.total_price = data.quantity * data.unit_price;
+
+            try {
+                const response = await fetch(`/api/orders/${currentOrder.id}/items/${itemId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+
+                if (response.ok) {
+                    // Обновляем отображение суммы
+                    const sumInput = row.querySelector(`input[data-item-total="${itemId}"]`);
+                    if (sumInput) {
+                        sumInput.value = data.total_price.toFixed(2);
+                    }
+                    updateOrderItemsTotal();
+                }
+            } catch (error) {
+                console.error('Ошибка обновления позиции:', error);
+            }
+        }
+
+        // Обновление количества позиции
+        async function updateOrderItemQty(itemId, quantity) {
+            await updateOrderItem(itemId, 'quantity', quantity);
+        }
+
+        // Обновление цены позиции
+        async function updateOrderItemPrice(itemId, price) {
+            await updateOrderItem(itemId, 'unit_price', price);
+        }
+
+        // ===== ФУНКЦИИ ОТСЛЕЖИВАНИЯ ОТПРАВЛЕНИЙ (из старой версии) =====
+        
+        // Инициализация глобальной переменной для данных СДЭК
+        window.currentCdekData = null;
+
+        // Функция генерации HTML блока отслеживания
+        function getOrderTrackingHTML(order, cdekData = null) {
+            // Если статус "Встреча" - показываем специальное сообщение
+            if (order.status === 'Встреча') {
+                return `
+                    <div class="text-center py-4">
+                        <i class="fas fa-handshake fa-3x text-info mb-3"></i>
+                        <h6 class="text-info">Личная встреча</h6>
+                        <p class="text-muted mb-3">Отслеживание не предусмотрено</p>
+                    </div>
+                `;
+            }
+            
+            // Безопасная проверка cdekData
+            const safeCdekData = cdekData || window.currentCdekData || null;
+            console.log('getOrderTrackingHTML: cdekData =', safeCdekData);
+            
+            // Проверяем номер отслеживания из поля ввода, если order.tracking_number пуст
+            const trackingNumberInput = document.getElementById('trackingNumber');
+            let trackingNumber = order.tracking_number || '';
+            if (!trackingNumber && trackingNumberInput) {
+                trackingNumber = trackingNumberInput.value.trim();
+            }
+            
+            const hasTracking = trackingNumber && trackingNumber.trim() !== '' && trackingNumber.trim() !== '-';
+            
+            if (!hasTracking) {
+                return `
+                    <div class="text-center py-2">
+                        <i class="fas fa-cogs fa-2x text-muted mb-2"></i>
+                        <h6 class="text-muted">Номер отслеживания не указан</h6>
+                        <p class="text-muted small mb-2">Введите номер отслеживания в поле выше и нажмите "Обновить"</p>
+                    </div>
+                `;
+            }
+            
+            return `
+                <div class="tracking-status mb-3">
+                    <div class="d-flex align-items-center justify-content-between">
+                        <div class="d-flex align-items-center gap-3">
+                            <span class="badge bg-primary">${trackingNumber}</span>
+                            <span class="text-muted">${order.carrier || 'СДЭК'}</span>
+                        </div>
+                        <div class="tracking-actions ms-3">
+                            <button class="btn btn-outline-warning btn-sm me-2" onclick="editTrackingNumber(${order.id})" title="Изменить номер отслеживания">
+                                <i class="fas fa-edit"></i>
+                            </button>
+                            <button class="btn btn-outline-primary btn-sm me-2" onclick="refreshTracking(${order.id})">
+                                <i class="fas fa-sync-alt me-1"></i>Обновить
+                            </button>
+                            <button class="btn btn-outline-secondary btn-sm me-2" onclick="showTrackingDetails(${order.id})">
+                                <i class="fas fa-eye me-1"></i>Подробно
+                            </button>
+                            <button class="btn btn-outline-success btn-sm me-2" onclick="createCdekOrder(${order.id})" title="Создать накладную СДЭК">
+                                <i class="fas fa-truck me-1"></i>СДЭК
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                
+                ${generateTrackingEvents(safeCdekData)}
+            `;
+        }
+
+        // Функция расчета прогресса доставки
+        function getDeliveryProgress(cdekData) {
+            if (!cdekData || !cdekData.status) {
+                return 0;
+            }
+            
+            const statusProgress = {
+                // Коды статусов СДЭК API v2
+                'ACCEPTED': 10,
+                'CREATED': 15,
+                'RECEIVED_AT_SHIPMENT_WAREHOUSE': 20,
+                'SENT_TO_TRANSIT_CITY': 30,
+                'TAKEN_BY_TRANSPORTER_FROM_SENDER_CITY': 40,
+                'ACCEPTED_IN_TRANSIT_CITY': 50,
+                'SENT_TO_RECIPIENT_CITY': 60,
+                'ACCEPTED_IN_RECIPIENT_CITY': 70,
+                'ACCEPTED_AT_PICK_UP_POINT': 80,
+                'READY_FOR_PICKUP': 80,
+                'DELIVERED': 100,
+                'RETURNED': 0,
+                'CANCELLED': 0,
+                // Текстовые статусы (на случай если придет название вместо кода)
+                'создан': 15,
+                'в пути': 50,
+                'готов к выдаче': 80,
+                'вручен': 100,
+                'доставлен': 100
+            };
+            
+            // Проверяем статус (может быть код или текст)
+            const status = String(cdekData.status).toUpperCase();
+            
+            // Прямое совпадение
+            if (statusProgress[status] !== undefined) {
+                return statusProgress[status];
+            }
+            
+            // Проверяем частичное совпадение для кодов
+            for (const [key, value] of Object.entries(statusProgress)) {
+                if (status.includes(key) || key.includes(status)) {
+                    return value;
+                }
+            }
+            
+            // Если статус содержит ключевые слова
+            const statusLower = String(cdekData.status).toLowerCase();
+            if (statusLower.includes('готов к выдаче') || statusLower.includes('ready_for_pickup') || statusLower.includes('accepted_at_pickup')) {
+                return 80;
+            }
+            if (statusLower.includes('вручен') || statusLower.includes('delivered')) {
+                return 100;
+            }
+            if (statusLower.includes('в пути') || statusLower.includes('in_transit')) {
+                return 50;
+            }
+            if (statusLower.includes('создан') || statusLower.includes('created')) {
+                return 15;
+            }
+            
+            return 0;
+        }
+
+        // Генерация событий отслеживания
+        function generateTrackingEvents(cdekData) {
+            const trackingNumber = cdekData?.number || '';
+            const cdekUrl = trackingNumber ? `https://cdek.ru/tracking/${trackingNumber}` : 'https://cdek.ru/tracking';
+            
+            // Если данных нет, но номер отслеживания указан - показываем приглашение к загрузке
+            if (!cdekData) {
+                return `
+                    <div class="tracking-tiles-wrapper">
+                        <h5><i class="fas fa-truck"></i> Отслеживание доставки</h5>
+                        <div class="text-center py-4">
+                            <i class="fas fa-info-circle fa-3x text-muted mb-3"></i>
+                            <h6 class="text-muted">Данные еще не загружены</h6>
+                            <p class="text-muted">Нажмите кнопку <strong>"Обновить"</strong> выше, чтобы получить актуальную информацию об отправлении</p>
+                        </div>
+                    </div>
+                `;
+            }
+            
+            // Если есть ошибка или статус "Не найден"
+            if (cdekData.error || cdekData.status === 'Не найден' || cdekData.status_code === 404 || cdekData.status_code === 410) {
+                return `
+                    <div class="tracking-tiles-wrapper">
+                        <h5><i class="fas fa-truck"></i> Отслеживание доставки</h5>
+                        <div class="text-center py-4">
+                            <i class="fas fa-exclamation-triangle fa-3x text-warning mb-3"></i>
+                            <h6 class="text-warning">${cdekData.status || 'Не найден'}</h6>
+                            <p class="text-muted">${cdekData.error || 'Отправление не найдено в системе СДЭК. Проверьте правильность номера.'}</p>
+                            <a href="${cdekUrl}" target="_blank" class="btn btn-outline-primary btn-sm mt-3">
+                                <i class="fas fa-external-link-alt me-2"></i>Открыть все этапы на сайте СДЭК
+                            </a>
+                        </div>
+                    </div>
+                `;
+            }
+            
+            // Если есть события из API - показываем только 2 последних в виде красивых плиток со шкалой
+            if (cdekData.events && Array.isArray(cdekData.events) && cdekData.events.length > 0) {
+                // Берем только 2 последних события (самые актуальные)
+                const lastTwoEvents = cdekData.events.slice(-2).reverse();
+                const trackingNumber = cdekData.number || '';
+                const cdekUrl = trackingNumber ? `https://cdek.ru/tracking/${trackingNumber}` : 'https://cdek.ru/tracking';
+                
+                // Вычисляем прогресс доставки
+                const progress = getDeliveryProgress(cdekData);
+                
+                // Определяем текущий этап
+                const lastEvent = lastTwoEvents[0];
+                const statusText = lastEvent?.text || '';
+                let currentStage = 2; // По умолчанию средний этап
+                if (statusText.toLowerCase().includes('вручен') || statusText.toLowerCase().includes('доставлен')) {
+                    currentStage = 4; // Доставлен
+                } else if (statusText.toLowerCase().includes('пункт') || statusText.toLowerCase().includes('выдач')) {
+                    currentStage = 3; // В пункте выдачи
+                } else if (statusText.toLowerCase().includes('пути') || statusText.toLowerCase().includes('отправлен')) {
+                    currentStage = 2; // В пути
+                } else if (statusText.toLowerCase().includes('создан') || statusText.toLowerCase().includes('принят')) {
+                    currentStage = 1; // Принят
+                }
+                
+                return `
+                    <div class="tracking-tiles-wrapper">
+                        <h5><i class="fas fa-truck"></i> Отслеживание доставки</h5>
+                        
+                        <!-- Голографическая шкала с машинкой -->
+                        <div class="tracking-scale" style="--progress: ${progress}%;">
+                            <div class="tracking-truck" style="--progress: ${progress}%;">
+                                <i class="fas fa-truck"></i>
+                            </div>
+                            <div class="tracking-stages">
+                                <div class="tracking-stage ${currentStage >= 1 ? 'completed' : ''} ${currentStage === 1 ? 'current' : ''}">Принят</div>
+                                <div class="tracking-stage ${currentStage >= 2 ? 'completed' : ''} ${currentStage === 2 ? 'current' : ''}">В пути</div>
+                                <div class="tracking-stage ${currentStage >= 3 ? 'completed' : ''} ${currentStage === 3 ? 'current' : ''}">Пункт выдачи</div>
+                                <div class="tracking-stage ${currentStage >= 4 ? 'completed' : ''} ${currentStage === 4 ? 'current' : ''}">Доставлен</div>
+                            </div>
+                        </div>
+                        
+                        <!-- Плитки со статусами -->
+                        <div class="tracking-tiles">
+                            ${lastTwoEvents.map((event, index) => {
+                                const isLast = index === 0; // Первый в списке (последний по времени) - текущий
+                                const eventClass = isLast ? 'current' : 'completed';
+                                const statusText = event.text || 'Событие';
+                                
+                                // Определяем иконку в зависимости от статуса
+                                let icon = 'fas fa-check-circle';
+                                if (statusText.toLowerCase().includes('пути') || statusText.toLowerCase().includes('отправлен')) {
+                                    icon = 'fas fa-truck';
+                                } else if (statusText.toLowerCase().includes('пункт') || statusText.toLowerCase().includes('выдач')) {
+                                    icon = 'fas fa-store';
+                                } else if (statusText.toLowerCase().includes('вручен') || statusText.toLowerCase().includes('доставлен')) {
+                                    icon = 'fas fa-check-circle';
+                                } else if (statusText.toLowerCase().includes('создан') || statusText.toLowerCase().includes('принят')) {
+                                    icon = 'fas fa-box';
+                                }
+                                
+                                return `
+                                    <div class="tracking-tile ${eventClass}">
+                                        <div class="tracking-tile-icon">
+                                            <i class="${icon}"></i>
+                                        </div>
+                                        <div class="tracking-tile-title">${statusText}</div>
+                                        <div class="tracking-tile-description">${getStatusDescription(statusText) || 'Обновление статуса доставки'}</div>
+                                        <div class="tracking-tile-date">
+                                            <i class="fas fa-clock"></i>
+                                            ${event.date ? formatTrackingDate(event.date) : 'Не указано'}
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                        
+                        <div class="text-center mt-3">
+                            <a href="${cdekUrl}" target="_blank" class="btn btn-outline-primary btn-sm">
+                                <i class="fas fa-external-link-alt me-2"></i>Открыть все этапы на сайте СДЭК
+                            </a>
+                        </div>
+                    </div>
+                `;
+            }
+            
+            const status = cdekData.status;
+            const events = [];
+            
+            // События в зависимости от статуса
+            if (status === 'ACCEPTED' || status === 'CREATED') {
+                events.push({
+                    icon: 'fas fa-check',
+                    class: 'completed',
+                    title: 'Заказ принят',
+                    description: 'Заказ принят в обработку',
+                    time: cdekData.date || 'Не указано',
+                    location: cdekData.city || 'Не указано'
+                });
+            }
+            
+            if (status === 'SENT_TO_TRANSIT_CITY' || status === 'TAKEN_BY_TRANSPORTER_FROM_SENDER_CITY' || 
+                status === 'ACCEPTED_IN_TRANSIT_CITY' || status === 'SENT_TO_RECIPIENT_CITY') {
+                events.push({
+                    icon: 'fas fa-truck',
+                    class: 'current',
+                    title: 'В пути',
+                    description: 'Заказ отправлен получателю',
+                    time: cdekData.date || 'Не указано',
+                    location: cdekData.city || 'В пути'
+                });
+            }
+            
+            if (status === 'ACCEPTED_AT_PICK_UP_POINT') {
+                events.push({
+                    icon: 'fas fa-store',
+                    class: 'current',
+                    title: 'В пункте выдачи',
+                    description: 'Заказ готов к получению',
+                    time: cdekData.date || 'Не указано',
+                    location: cdekData.city || 'Пункт выдачи'
+                });
+            }
+            
+            if (status === 'DELIVERED') {
+                events.push({
+                    icon: 'fas fa-check-circle',
+                    class: 'completed',
+                    title: 'Доставлен',
+                    description: 'Заказ вручен получателю',
+                    time: cdekData.delivery_date || cdekData.date || 'Не указано',
+                    location: cdekData.city || 'Получен'
+                });
+            }
+            
+            // Если нет событий, показываем текущий статус или сообщение
+            if (events.length === 0) {
+                if (status && status !== 'unknown' && status !== 'Статус неизвестен') {
+                    events.push({
+                        icon: 'fas fa-info-circle',
+                        class: 'current',
+                        title: getStatusDisplayName(status),
+                        description: getStatusDescription(status) || (cdekData.error || 'Нет дополнительной информации'),
+                        time: cdekData.date || 'Не указано',
+                        location: cdekData.city || 'Не указано'
+                    });
+                } else {
+                    return `
+                        <div class="tracking-tiles-wrapper">
+                            <h5><i class="fas fa-truck"></i> Отслеживание доставки</h5>
+                            <div class="text-center py-4">
+                                <i class="fas fa-question-circle fa-3x text-muted mb-3"></i>
+                                <h6 class="text-muted">Статус неизвестен</h6>
+                                <p class="text-muted">Информация об отслеживании не найдена. Нажмите "Обновить" для повторной проверки.</p>
+                                <a href="${cdekUrl}" target="_blank" class="btn btn-outline-primary btn-sm mt-3">
+                                    <i class="fas fa-external-link-alt me-2"></i>Открыть все этапы на сайте СДЭК
+                                </a>
+                            </div>
+                        </div>
+                    `;
+                }
+            }
+            
+            // Если есть события - показываем только 2 последних в виде плиток со шкалой
+            if (events.length > 0) {
+                // Берем только 2 последних события
+                const lastTwoEvents = events.slice(-2);
+                const trackingNumber = cdekData?.number || '';
+                const cdekUrl = trackingNumber ? `https://cdek.ru/tracking/${trackingNumber}` : 'https://cdek.ru/tracking';
+                
+                // Вычисляем прогресс доставки
+                const progress = getDeliveryProgress(cdekData);
+                
+                // Определяем текущий этап на основе статуса
+                const lastEvent = lastTwoEvents[lastTwoEvents.length - 1];
+                const statusText = lastEvent?.title || cdekData.status || '';
+                let currentStage = 2; // По умолчанию средний этап
+                if (statusText.toLowerCase().includes('вручен') || statusText.toLowerCase().includes('доставлен')) {
+                    currentStage = 4; // Доставлен
+                } else if (statusText.toLowerCase().includes('пункт') || statusText.toLowerCase().includes('выдач')) {
+                    currentStage = 3; // В пункте выдачи
+                } else if (statusText.toLowerCase().includes('пути') || statusText.toLowerCase().includes('отправлен')) {
+                    currentStage = 2; // В пути
+                } else if (statusText.toLowerCase().includes('создан') || statusText.toLowerCase().includes('принят')) {
+                    currentStage = 1; // Принят
+                }
+                
+                return `
+                    <div class="tracking-tiles-wrapper">
+                        <h5><i class="fas fa-truck"></i> Отслеживание доставки</h5>
+                        
+                        <!-- Голографическая шкала с машинкой -->
+                        <div class="tracking-scale" style="--progress: ${progress}%;">
+                            <div class="tracking-truck" style="--progress: ${progress}%;">
+                                <i class="fas fa-truck"></i>
+                            </div>
+                            <div class="tracking-stages">
+                                <div class="tracking-stage ${currentStage >= 1 ? 'completed' : ''} ${currentStage === 1 ? 'current' : ''}">Принят</div>
+                                <div class="tracking-stage ${currentStage >= 2 ? 'completed' : ''} ${currentStage === 2 ? 'current' : ''}">В пути</div>
+                                <div class="tracking-stage ${currentStage >= 3 ? 'completed' : ''} ${currentStage === 3 ? 'current' : ''}">Пункт выдачи</div>
+                                <div class="tracking-stage ${currentStage >= 4 ? 'completed' : ''} ${currentStage === 4 ? 'current' : ''}">Доставлен</div>
+                            </div>
+                        </div>
+                        
+                        <!-- Плитки со статусами -->
+                        <div class="tracking-tiles">
+                            ${lastTwoEvents.map((event, index) => {
+                                const isLast = index === lastTwoEvents.length - 1;
+                                const eventClass = isLast ? 'current' : 'completed';
+                                
+                                return `
+                                    <div class="tracking-tile ${eventClass}">
+                                        <div class="tracking-tile-icon">
+                                            <i class="${event.icon}"></i>
+                                        </div>
+                                        <div class="tracking-tile-title">${event.title}</div>
+                                        <div class="tracking-tile-description">${event.description}</div>
+                                        <div class="tracking-tile-date">
+                                            <i class="fas fa-clock"></i>
+                                            ${event.time}
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                        
+                        <div class="text-center mt-3">
+                            <a href="${cdekUrl}" target="_blank" class="btn btn-outline-primary btn-sm">
+                                <i class="fas fa-external-link-alt me-2"></i>Открыть все этапы на сайте СДЭК
+                            </a>
+                        </div>
+                    </div>
+                `;
+            }
+            
+            return '<div class="text-muted text-center py-3">Нет данных для отображения</div>';
+        }
+
+        // Получение отображаемого названия статуса
+        function getStatusDisplayName(status) {
+            const statusNames = {
+                'ACCEPTED': 'Принят',
+                'CREATED': 'Создан',
+                'RECEIVED_AT_SHIPMENT_WAREHOUSE': 'На складе',
+                'SENT_TO_TRANSIT_CITY': 'В пути',
+                'TAKEN_BY_TRANSPORTER_FROM_SENDER_CITY': 'В пути',
+                'ACCEPTED_IN_TRANSIT_CITY': 'В транзите',
+                'SENT_TO_RECIPIENT_CITY': 'Направлен получателю',
+                'ACCEPTED_IN_RECIPIENT_CITY': 'В городе получателя',
+                'ACCEPTED_AT_PICK_UP_POINT': 'В пункте выдачи',
+                'DELIVERED': 'Доставлен',
+                'RETURNED': 'Возвращен',
+                'CANCELLED': 'Отменен'
+            };
+            return statusNames[status] || status;
+        }
+
+        // Получение описания статуса (работает с кодами и текстом)
+        function getStatusDescription(status) {
+            if (!status) return 'Статус неизвестен';
+            
+            const statusStr = String(status).toUpperCase();
+            
+            const statusDescriptions = {
+                'ACCEPTED': 'Заказ принят в обработку',
+                'CREATED': 'Заказ создан',
+                'RECEIVED_AT_SHIPMENT_WAREHOUSE': 'Заказ на складе отправки',
+                'SENT_TO_TRANSIT_CITY': 'Заказ отправлен в транзитный город',
+                'TAKEN_BY_TRANSPORTER_FROM_SENDER_CITY': 'Заказ взят перевозчиком',
+                'ACCEPTED_IN_TRANSIT_CITY': 'Заказ в транзитном городе',
+                'SENT_TO_RECIPIENT_CITY': 'Заказ направлен получателю',
+                'ACCEPTED_IN_RECIPIENT_CITY': 'Заказ в городе получателя',
+                'ACCEPTED_AT_PICK_UP_POINT': 'Заказ в пункте выдачи',
+                'READY_FOR_PICKUP': 'Заказ готов к выдаче',
+                'DELIVERED': 'Заказ вручен получателю',
+                'RETURNED': 'Заказ возвращен',
+                'CANCELLED': 'Заказ отменен'
+            };
+            
+            // Прямое совпадение
+            if (statusDescriptions[statusStr]) {
+                return statusDescriptions[statusStr];
+            }
+            
+            // Проверяем частичное совпадение по тексту
+            const statusLower = String(status).toLowerCase();
+            if (statusLower.includes('вручен') || statusLower.includes('доставлен') || statusLower.includes('delivered')) {
+                return 'Заказ вручен получателю';
+            }
+            if (statusLower.includes('готов к выдаче') || statusLower.includes('пункт выдачи') || statusLower.includes('pickup')) {
+                return 'Заказ готов к получению в пункте выдачи';
+            }
+            if (statusLower.includes('в пути') || statusLower.includes('отправлен') || statusLower.includes('transit')) {
+                return 'Заказ в пути к получателю';
+            }
+            if (statusLower.includes('создан') || statusLower.includes('принят') || statusLower.includes('created')) {
+                return 'Заказ принят в обработку';
+            }
+            
+            return 'Обновление статуса доставки';
+        }
+        
+        // Форматирование даты для отображения
+        function formatTrackingDate(dateStr) {
+            if (!dateStr) return 'Не указано';
+            try {
+                // Если дата в формате YYYY-MM-DD
+                if (dateStr.match(/^\d{4}-\d{2}-\d{2}$/)) {
+                    const [year, month, day] = dateStr.split('-');
+                    return `${day}.${month}.${year}`;
+                }
+                // Если дата в формате ISO
+                if (dateStr.includes('T')) {
+                    const datePart = dateStr.split('T')[0];
+                    const [year, month, day] = datePart.split('-');
+                    return `${day}.${month}.${year}`;
+                }
+                return dateStr;
+            } catch (e) {
+                return dateStr;
+            }
+        }
+
+        // Настройка отслеживания - фокусируемся на поле ввода
+        function setupTracking(orderId) {
+            const trackingNumberInput = document.getElementById('trackingNumber');
+            if (trackingNumberInput) {
+                trackingNumberInput.focus();
+            }
+        }
+
+        // Обновление блока отслеживания при изменении номера
+        function updateTrackingBlock() {
+            if (!currentOrder) return;
+            const trackingNumberInput = document.getElementById('trackingNumber');
+            if (!trackingNumberInput) return;
+            
+            // Обновляем номер в currentOrder
+            currentOrder.tracking_number = trackingNumberInput.value.trim();
+            
+            // Обновляем блок отслеживания
+            const trackingBlock = document.getElementById('orderTrackingBlock');
+            if (trackingBlock) {
+                trackingBlock.innerHTML = getOrderTrackingHTML(currentOrder, window.currentCdekData);
+            }
+        }
+
+        // Редактирование номера отслеживания - фокусируемся на поле ввода
+        function editTrackingNumber(orderId) {
+            const trackingNumberInput = document.getElementById('trackingNumber');
+            if (trackingNumberInput) {
+                trackingNumberInput.focus();
+                trackingNumberInput.select();
+            }
+        }
+
+        // Обновление данных отслеживания из API
+        async function refreshTracking(orderId) {
+            console.log('Обновление данных отслеживания для заказа', orderId);
+            const trackingNumberInput = document.getElementById('trackingNumber');
+            if (!trackingNumberInput || !trackingNumberInput.value.trim()) {
+                alert('Укажите номер отслеживания в поле выше');
+                return;
+            }
+            
+            const trackingNumber = trackingNumberInput.value.trim();
+            
+            // Показываем индикатор загрузки
+            const trackingBlock = document.getElementById('orderTrackingBlock');
+            if (trackingBlock) {
+                trackingBlock.innerHTML = '<div class="text-center py-2"><i class="fas fa-spinner fa-spin"></i> Обновление данных...</div>';
+            }
+            
+            try {
+                // Запрашиваем данные отслеживания
+                const url = `/api/tracking?number=${encodeURIComponent(trackingNumber)}&order_id=${orderId}`;
+                const resp = await fetch(url);
+                
+                // Читаем ответ как текст сначала
+                const responseText = await resp.text();
+                
+                // Пытаемся распарсить JSON
+                let data;
+                try {
+                    data = JSON.parse(responseText);
+                } catch (parseError) {
+                    // Если не JSON, значит пришел HTML или другой формат
+                    console.error('API вернул не-JSON ответ:', responseText.substring(0, 200));
+                    
+                    // Создаем объект ошибки на основе ответа
+                    data = {
+                        number: trackingNumber,
+                        carrier: 'cdek',
+                        status: 'Не найден',
+                        status_code: resp.status || 500,
+                        error: 'Отправление не найдено или номер недействителен',
+                        events: []
+                    };
+                }
+                
+                console.log('Данные отслеживания получены:', data);
+                
+                // Сохраняем данные СДЭК в глобальной переменной (даже если это ошибка)
+                window.currentCdekData = data;
+                
+                // Обновляем блок отслеживания
+                updateTrackingBlock();
+                
+                // Если успешно и статус изменился, обновляем заказ БЕЗ закрытия модального окна
+                if (resp.ok && data.status_changed && currentOrder && !data.error && data.status !== 'Не найден') {
+                    // Обновляем статус заказа в фоне, но НЕ закрываем модальное окно
+                    try {
+                        const orderData = {
+                            ...currentOrder,
+                            tracking_number: document.getElementById('trackingNumber')?.value?.trim() || currentOrder.tracking_number || ''
+                        };
+                        
+                        const response = await fetch(`/api/orders/${currentOrder.id}`, {
+                            method: 'PUT',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify(orderData)
+                        });
+                        
+                        if (response.ok) {
+                            const savedOrder = await response.json();
+                            if (savedOrder) {
+                                currentOrder = savedOrder;
+                            }
+                            // Обновляем данные на дашборде, но НЕ закрываем окно
+                            loadDashboardData().catch(e => console.error('Ошибка обновления дашборда:', e));
+                        }
+                    } catch (error) {
+                        console.error('Ошибка обновления статуса заказа:', error);
+                        // Не показываем ошибку пользователю - данные отслеживания уже отображены
+                    }
+                }
+                
+                // Не показываем alert - ошибка уже отображается в блоке отслеживания
+            } catch (error) {
+                console.error('Ошибка обновления отслеживания:', error);
+                
+                // Создаем объект ошибки для отображения
+                window.currentCdekData = {
+                    number: trackingNumber,
+                    carrier: 'cdek',
+                    status: 'Ошибка',
+                    status_code: 0,
+                    error: 'Не удалось получить данные. Проверьте подключение к интернету или попробуйте позже.',
+                    events: []
+                };
+                
+                // Обновляем блок отслеживания с ошибкой
+                updateTrackingBlock();
+            }
+        }
+
+        function showTrackingDetails(orderId) {
+            alert('Функция показа деталей отслеживания будет реализована позже');
+        }
+
+        function createCdekOrder(orderId) {
+            alert('Функция создания накладной СДЭК будет реализована позже');
+        }
+    </script>
+{% endblock %}
+

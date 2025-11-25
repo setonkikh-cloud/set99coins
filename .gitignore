@@ -1,0 +1,45 @@
+# Файлы с конфиденциальными данными
+.env
+
+# Базы данных
+*.db
+*.db-journal
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Временные файлы
+*.bak
+*.backup
+*.tmp
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

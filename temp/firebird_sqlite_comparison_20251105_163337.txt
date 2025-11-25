@@ -1,0 +1,276 @@
+====================================================================================================
+ОТЧЕТ О СРАВНЕНИИ БАЗ ДАННЫХ
+====================================================================================================
+Старая база (Firebird): D:\Dropbox\CURSOR2\SET5.DXDB
+Новая база (SQLite): dataexpress_clean.db
+Дата анализа: 2025-11-05 16:33:37
+
+====================================================================================================
+ТАБЛИЦА СРАВНЕНИЯ
+====================================================================================================
+
+Таблица Firebird     Таблица SQLite       Записей FB      Записей SQL     Статус                        
+----------------------------------------------------------------------------------------------------
+DX_CONN              —                    0               0               ❌ Нет маппинга в SQLite       
+DX_FORMS             —                    39              0               ❌ Нет маппинга в SQLite       
+DX_IMAGES            —                    16              0               ❌ Нет маппинга в SQLite       
+DX_LOCK              —                    11              0               ❌ Нет маппинга в SQLite       
+DX_MAIN              —                    1               0               ❌ Нет маппинга в SQLite       
+DX_REPORTS           —                    38              0               ❌ Нет маппинга в SQLite       
+DX_SCRIPTS           —                    23              0               ❌ Нет маппинга в SQLite       
+DX_USERS             —                    1               0               ❌ Нет маппинга в SQLite       
+DX_VERSION           —                    1               0               ❌ Нет маппинга в SQLite       
+T1                   orders               6753            6633            ⚠ Разница: 120                
+T10                  contractors          28              919             ⚠ Разница: 891                
+T11                  —                    0               0               ❌ Нет маппинга в SQLite       
+T12                  —                    0               0               ❌ Нет маппинга в SQLite       
+T13                  —                    2               0               ❌ Нет маппинга в SQLite       
+T17                  —                    0               0               ❌ Нет маппинга в SQLite       
+T18                  —                    0               0               ❌ Нет маппинга в SQLite       
+T2                   contractors          901             919             ⚠ Разница: 18                 
+T23                  —                    0               0               ❌ Нет маппинга в SQLite       
+T24                  —                    126             0               ❌ Нет маппинга в SQLite       
+T25                  —                    7               0               ❌ Нет маппинга в SQLite       
+T26                  —                    300             0               ❌ Нет маппинга в SQLite       
+T28                  —                    168             0               ❌ Нет маппинга в SQLite       
+T29                  —                    0               0               ❌ Нет маппинга в SQLite       
+T3                   —                    13              0               ❌ Нет маппинга в SQLite       
+T30                  —                    0               0               ❌ Нет маппинга в SQLite       
+T31                  —                    0               0               ❌ Нет маппинга в SQLite       
+T32                  —                    0               0               ❌ Нет маппинга в SQLite       
+T33                  —                    0               0               ❌ Нет маппинга в SQLite       
+T39                  —                    1               0               ❌ Нет маппинга в SQLite       
+T4                   —                    46              0               ❌ Нет маппинга в SQLite       
+T43                  —                    174             0               ❌ Нет маппинга в SQLite       
+T45                  —                    57              0               ❌ Нет маппинга в SQLite       
+T46                  —                    9               0               ❌ Нет маппинга в SQLite       
+T47                  —                    5               0               ❌ Нет маппинга в SQLite       
+T48                  —                    10              0               ❌ Нет маппинга в SQLite       
+T49                  —                    0               0               ❌ Нет маппинга в SQLite       
+T5                   —                    13              0               ❌ Нет маппинга в SQLite       
+T50                  —                    0               0               ❌ Нет маппинга в SQLite       
+T7                   —                    23802           0               ❌ Нет маппинга в SQLite       
+T75                  —                    0               0               ❌ Нет маппинга в SQLite       
+T77                  —                    0               0               ❌ Нет маппинга в SQLite       
+T78                  —                    0               0               ❌ Нет маппинга в SQLite       
+T79                  —                    0               0               ❌ Нет маппинга в SQLite       
+T8                   supplies             448             448             ✅ Совпадает                   
+T80                  —                    0               0               ❌ Нет маппинга в SQLite       
+T81                  —                    0               0               ❌ Нет маппинга в SQLite       
+T82                  —                    0               0               ❌ Нет маппинга в SQLite       
+T83                  —                    0               0               ❌ Нет маппинга в SQLite       
+
+====================================================================================================
+ТАБЛИЦЫ, КОТОРЫЕ ЕСТЬ ТОЛЬКО В SQLITE (новые таблицы)
+====================================================================================================
+  - countries (4 записей)
+  - loan_payments (23 записей)
+  - order_files (16 записей)
+  - order_items (23205 записей)
+  - order_notifications (44 записей)
+  - sqlite_sequence (9 записей)
+  - supply_coins (6 записей)
+  - supply_sales (0 записей)
+  - trading_platforms (2 записей)
+
+====================================================================================================
+ДЕТАЛЬНОЕ СРАВНЕНИЕ СТРУКТУРЫ ТАБЛИЦ
+====================================================================================================
+
+
+Таблица: T1 -> orders
+----------------------------------------------------------------------------------------------------
+  Поля только в Firebird (28):
+    - F1 (INTEGER)
+    - F11 (DATE)
+    - F12 (VARCHAR(200))
+    - F123 (DATE)
+    - F128 (DATE)
+    - F14 (INTEGER)
+    - F141 (SMALLINT)
+    - F15 (VARCHAR(32))
+    - F189 (TYPE_27)
+    - F205 (TYPE_27)
+    - F208 (SMALLINT)
+    - F209 (VARCHAR(1200))
+    - F230 (SMALLINT)
+    - F24 (VARCHAR(200))
+    - F26 (BLOB)
+    - F33 (VARCHAR(200))
+    - F4 (INTEGER)
+    - F5 (TYPE_27)
+    - F51 (VARCHAR(200))
+    - F55 (BLOB)
+    - F55D (VARCHAR(200))
+    - F55DEST (VARCHAR(600))
+    - F55SRC (VARCHAR(1020))
+    - F6 (TYPE_27)
+    - F62 (VARCHAR(200))
+    - F7 (TYPE_27)
+    - F8 (TYPE_27)
+    - ID (INTEGER)
+  Поля только в SQLite (30):
+    - coin_value (REAL)
+    - contractor_id (INTEGER)
+    - created_at (TIMESTAMP)
+    - created_by (TEXT)
+    - deadline (TEXT)
+    - deal_number (TEXT)
+    - delivery_address (TEXT)
+    - delivery_cost (REAL)
+    - delivery_status (TEXT)
+    - discount (TEXT)
+    - has_problem (INTEGER)
+    - id (INTEGER)
+    - is_completed (INTEGER)
+    - item_number (INTEGER)
+    - notes (TEXT)
+    - order_number (TEXT)
+    - owed_amount (REAL)
+    - payment_date (TEXT)
+    - payment_status (TEXT)
+    - problem_description (TEXT)
+    - quantity (INTEGER)
+    - reserved_amount (REAL)
+    - reserved_quantity (INTEGER)
+    - status (INTEGER)
+    - status_date (TEXT)
+    - storage_period (TEXT)
+    - total_amount (REAL)
+    - tracking_number (TEXT)
+    - ucoin_order_id (TEXT)
+    - updated_at (TIMESTAMP)
+
+Таблица: T10 -> contractors
+----------------------------------------------------------------------------------------------------
+  Поля только в Firebird (4):
+    - F165 (SMALLINT)
+    - F35 (VARCHAR(200))
+    - F37 (VARCHAR(200))
+    - ID (INTEGER)
+  Поля только в SQLite (28):
+    - additional_info (TEXT)
+    - address (TEXT)
+    - avatar_url (TEXT)
+    - contractor_type (INTEGER)
+    - country_id (INTEGER)
+    - created_at (TIMESTAMP)
+    - delivery_amount (TEXT)
+    - delivery_cost (TEXT)
+    - delivery_free (BOOLEAN)
+    - discount_amount (TEXT)
+    - discount_enabled (BOOLEAN)
+    - discount_percent (TEXT)
+    - full_name (TEXT)
+    - id (INTEGER)
+    - is_personal_meeting (INTEGER)
+    - is_vip (BOOLEAN)
+    - login (TEXT)
+    - notes (TEXT)
+    - phone (TEXT)
+    - platform_id (TEXT)
+    - priority (INTEGER)
+    - sdek (TEXT)
+    - tag_foreigner (BOOLEAN)
+    - tag_inactive (BOOLEAN)
+    - tag_postpaid (BOOLEAN)
+    - tag_scan (BOOLEAN)
+    - trading_platform_id (INTEGER)
+    - updated_at (TIMESTAMP)
+
+Таблица: T2 -> contractors
+----------------------------------------------------------------------------------------------------
+  Поля только в Firebird (24):
+    - F182 (TYPE_27)
+    - F184 (TYPE_27)
+    - F185 (SMALLINT)
+    - F186 (TYPE_27)
+    - F19 (VARCHAR(1200))
+    - F2 (VARCHAR(200))
+    - F20 (INTEGER)
+    - F206 (SMALLINT)
+    - F207 (SMALLINT)
+    - F21 (VARCHAR(200))
+    - F219 (SMALLINT)
+    - F221 (SMALLINT)
+    - F23 (VARCHAR(200))
+    - F28 (INTEGER)
+    - F3 (VARCHAR(200))
+    - F34 (VARCHAR(1200))
+    - F63 (SMALLINT)
+    - F67 (BLOB)
+    - F67DEST (VARCHAR(600))
+    - F67SRC (VARCHAR(1020))
+    - F67THUMB (BLOB)
+    - F78 (VARCHAR(200))
+    - F97 (INTEGER)
+    - ID (INTEGER)
+  Поля только в SQLite (28):
+    - additional_info (TEXT)
+    - address (TEXT)
+    - avatar_url (TEXT)
+    - contractor_type (INTEGER)
+    - country_id (INTEGER)
+    - created_at (TIMESTAMP)
+    - delivery_amount (TEXT)
+    - delivery_cost (TEXT)
+    - delivery_free (BOOLEAN)
+    - discount_amount (TEXT)
+    - discount_enabled (BOOLEAN)
+    - discount_percent (TEXT)
+    - full_name (TEXT)
+    - id (INTEGER)
+    - is_personal_meeting (INTEGER)
+    - is_vip (BOOLEAN)
+    - login (TEXT)
+    - notes (TEXT)
+    - phone (TEXT)
+    - platform_id (TEXT)
+    - priority (INTEGER)
+    - sdek (TEXT)
+    - tag_foreigner (BOOLEAN)
+    - tag_inactive (BOOLEAN)
+    - tag_postpaid (BOOLEAN)
+    - tag_scan (BOOLEAN)
+    - trading_platform_id (INTEGER)
+    - updated_at (TIMESTAMP)
+
+Таблица: T8 -> supplies
+----------------------------------------------------------------------------------------------------
+  Поля только в Firebird (16):
+    - F126 (SMALLINT)
+    - F127 (TYPE_27)
+    - F156 (TYPE_27)
+    - F194 (SMALLINT)
+    - F222 (VARCHAR(1200))
+    - F223 (SMALLINT)
+    - F38 (VARCHAR(200))
+    - F40 (INTEGER)
+    - F41 (DATE)
+    - F42 (DATE)
+    - F43 (DATE)
+    - F44 (TYPE_27)
+    - F45 (TYPE_27)
+    - F71 (SMALLINT)
+    - F89 (SMALLINT)
+    - ID (INTEGER)
+  Поля только в SQLite (19):
+    - break_even_date (NUM)
+    - commission_percent (INT)
+    - created_at (NUM)
+    - id (INT)
+    - is_audit (NUM)
+    - is_commission (NUM)
+    - is_loan (NUM)
+    - is_sold_out (NUM)
+    - loan_amount (NUM)
+    - notes (TEXT)
+    - notification_20_percent_sent (BOOLEAN)
+    - notification_break_even_sent (BOOLEAN)
+    - purchase_date (NUM)
+    - reached_20_percent ()
+    - supplier_id (INT)
+    - supply_number (TEXT)
+    - total_amount (NUM)
+    - total_coins (INT)
+    - updated_at (NUM)

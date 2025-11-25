@@ -1,0 +1,601 @@
+{% extends "layout.html" %}
+
+{% block title %}Напоминания - SET99 CoinsTrade{% endblock %}
+
+{% block nav_reminders_active %}active{% endblock %}
+
+{% block style_extra %}
+        .right-panel {
+            height: 100vh;
+            overflow: hidden;
+        }
+        
+        .content-wrapper {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            padding: 20px;
+            overflow: hidden;
+        }
+        
+        .reminders-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        
+        .reminders-title {
+            font-size: 1.8rem;
+            font-weight: bold;
+            color: #2c3e50;
+            margin: 0;
+        }
+        
+        .stats-panel {
+            display: flex;
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+        
+        .stat-card {
+            background: white;
+            border-radius: 8px;
+            padding: 15px 20px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            flex: 1;
+        }
+        
+        .stat-label {
+            font-size: 0.9rem;
+            color: #6c757d;
+            margin-bottom: 5px;
+        }
+        
+        .stat-value {
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: #2c3e50;
+        }
+        
+        .stat-value.success {
+            color: #28a745;
+        }
+        
+        .stat-value.warning {
+            color: #ffc107;
+        }
+        
+        .reminders-table-container {
+            background: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            padding: 20px;
+            flex: 1;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .reminders-table-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+            padding-bottom: 10px;
+            border-bottom: 2px solid #e9ecef;
+        }
+        
+        .reminders-table-title {
+            font-size: 1.2rem;
+            font-weight: 600;
+            color: #2c3e50;
+        }
+        
+        .btn-remind {
+            padding: 8px 16px;
+            background: #007bff;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            transition: background 0.3s;
+        }
+        
+        .btn-remind:hover {
+            background: #0056b3;
+        }
+        
+        .btn-remind:disabled {
+            background: #6c757d;
+            cursor: not-allowed;
+        }
+        
+        .btn-exclude {
+            padding: 8px 16px;
+            background: #dc3545;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            transition: background 0.3s;
+        }
+        
+        .btn-exclude:hover {
+            background: #c82333;
+        }
+        
+        .btn-marked {
+            padding: 8px 16px;
+            background: #28a745;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            transition: background 0.3s;
+        }
+        
+        .btn-marked:hover {
+            background: #218838;
+        }
+        
+        .contractor-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        
+        .contractor-row {
+            display: flex;
+            align-items: center;
+            padding: 15px;
+            border-bottom: 1px solid #e9ecef;
+            transition: background 0.2s;
+        }
+        
+        .contractor-row:hover {
+            background: #f8f9fa;
+        }
+        
+        .contractor-info {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        
+        .contractor-avatar {
+            width: 50px;
+            height: 50px;
+            border-radius: 50%;
+            object-fit: cover;
+            border: 2px solid #dee2e6;
+        }
+        
+        .contractor-details {
+            flex: 1;
+        }
+        
+        .contractor-name {
+            font-weight: 600;
+            color: #2c3e50;
+            margin-bottom: 5px;
+        }
+        
+        .contractor-meta {
+            font-size: 0.85rem;
+            color: #6c757d;
+        }
+        
+        .contractor-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        
+        .days-badge {
+            padding: 5px 10px;
+            border-radius: 15px;
+            font-size: 0.85rem;
+            font-weight: 600;
+        }
+        
+        .days-badge.warning {
+            background: #fff3cd;
+            color: #856404;
+        }
+        
+        .days-badge.danger {
+            background: #f8d7da;
+            color: #721c24;
+        }
+        
+        .reminder-count {
+            font-size: 0.85rem;
+            color: #6c757d;
+            margin-left: 10px;
+        }
+        
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            color: #6c757d;
+        }
+        
+        .empty-state i {
+            font-size: 4rem;
+            margin-bottom: 20px;
+            opacity: 0.5;
+        }
+        
+        .empty-state h3 {
+            margin-bottom: 10px;
+            color: #495057;
+        }
+{% endblock %}
+
+{% block content %}
+<div class="content-wrapper">
+    <div class="reminders-header">
+        <h1 class="reminders-title"><i class="fas fa-bell"></i> Напоминания</h1>
+        <button class="btn btn-primary" onclick="refreshReminders()">
+            <i class="fas fa-sync-alt"></i> Обновить
+        </button>
+    </div>
+    
+    <div class="stats-panel">
+        <div class="stat-card">
+            <div class="stat-label">Требуют внимания</div>
+            <div class="stat-value" id="pendingCount">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Пришли после напоминания</div>
+            <div class="stat-value success" id="cameAfterCount">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Пришли сами</div>
+            <div class="stat-value success" id="cameByThemselvesCount">0</div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-label">Эффективность</div>
+            <div class="stat-value" id="effectiveness">0%</div>
+        </div>
+    </div>
+    
+    <div class="reminders-table-container">
+        <div class="reminders-table-header">
+            <h3 class="reminders-table-title">Контрагенты, которым пора напомнить</h3>
+        </div>
+        <div id="remindersList" style="flex: 1; overflow-y: auto;">
+            <div class="empty-state">
+                <i class="fas fa-spinner fa-spin"></i>
+                <h3>Загрузка...</h3>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts_extra %}
+<script>
+    let contractorsData = [];
+    let tradingPlatforms = [];
+    
+    // Загрузка торговых площадок
+    async function loadTradingPlatforms() {
+        try {
+            const response = await fetch('/api/trading-platforms');
+            if (response.ok) {
+                tradingPlatforms = await response.json();
+            }
+        } catch (error) {
+            console.error('Ошибка загрузки торговых площадок:', error);
+        }
+    }
+    
+    // Загрузка списка напоминаний
+    async function loadReminders() {
+        try {
+            const response = await fetch('/api/reminders/list');
+            if (!response.ok) {
+                const errorData = await response.json();
+                throw new Error(errorData.error || 'Ошибка загрузки списка напоминаний');
+            }
+            
+            const data = await response.json();
+            contractorsData = data.contractors || [];
+            console.log('Загружено контрагентов для напоминания:', contractorsData.length);
+            renderRemindersList();
+            updatePendingCount();
+        } catch (error) {
+            console.error('Ошибка загрузки напоминаний:', error);
+            document.getElementById('remindersList').innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-exclamation-triangle"></i>
+                    <h3>Ошибка загрузки данных</h3>
+                    <p>${error.message}</p>
+                    <p style="font-size: 0.8rem; color: #6c757d; margin-top: 10px;">Проверьте консоль браузера (F12) для деталей</p>
+                </div>
+            `;
+        }
+    }
+    
+    // Загрузка статистики
+    async function loadStats() {
+        try {
+            const response = await fetch('/api/reminders/stats');
+            if (response.ok) {
+                const stats = await response.json();
+                document.getElementById('cameAfterCount').textContent = stats.came_after_reminder || 0;
+                document.getElementById('cameByThemselvesCount').textContent = stats.came_by_themselves || 0;
+                document.getElementById('effectiveness').textContent = (stats.effectiveness || 0) + '%';
+            }
+        } catch (error) {
+            console.error('Ошибка загрузки статистики:', error);
+        }
+    }
+    
+    // Отображение списка напоминаний
+    function renderRemindersList() {
+        const container = document.getElementById('remindersList');
+        
+        console.log('renderRemindersList вызвана, контрагентов:', contractorsData.length);
+        
+        if (contractorsData.length === 0) {
+            container.innerHTML = `
+                <div class="empty-state">
+                    <i class="fas fa-check-circle"></i>
+                    <h3>Нет контрагентов для напоминания</h3>
+                    <p>Все контрагенты в порядке!</p>
+                    <p style="font-size: 0.9rem; color: #6c757d; margin-top: 15px;">
+                        Система показывает контрагентов, у которых последний завершенный заказ был более 30 дней назад.<br>
+                        Если у контрагента есть более свежие завершенные заказы, напоминание не требуется.
+                    </p>
+                </div>
+            `;
+            return;
+        }
+        
+        container.innerHTML = contractorsData.map(contractor => {
+            const days = contractor.days_since_last_order || 0;
+            const daysClass = days >= 60 ? 'danger' : 'warning';
+            const platform = tradingPlatforms.find(p => p.id === contractor.trading_platform_id);
+            const reminderText = contractor.reminder_count > 0 
+                ? `Напоминание #${contractor.reminder_count}` 
+                : 'Первое напоминание';
+            
+            return `
+                <div class="contractor-row">
+                    <div class="contractor-info">
+                        <img src="/static/images/default-avatar.svg" alt="Аватар" class="contractor-avatar" 
+                             onerror="this.src='/static/images/default-avatar.svg'">
+                        <div class="contractor-details">
+                            <div class="contractor-name">
+                                ${contractor.login || contractor.full_name || 'Неизвестно'}
+                                ${contractor.full_name && contractor.login ? ` (${contractor.full_name})` : ''}
+                            </div>
+                            <div class="contractor-meta">
+                                Последний заказ: ${contractor.last_completed_order_date || 'неизвестно'}
+                                <span class="reminder-count">${reminderText}</span>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="contractor-actions">
+                        <span class="days-badge ${daysClass}">
+                            ${days} дн.
+                        </span>
+                        <button class="btn-remind" onclick="openConversation(${contractor.contractor_id}, ${contractor.trading_platform_id || 'null'}, '${(contractor.platform_id || '').replace(/'/g, "\\'")}', '${(contractor.buyer_url_mask || '').replace(/'/g, "\\'")}')">
+                            <i class="fas fa-comments"></i> Напомнить
+                        </button>
+                        <button class="btn-marked" onclick="markAsReminded(${contractor.contractor_id}, '${(contractor.login || '').replace(/'/g, "\\'")}')" title="Отметить, что напоминание отправлено">
+                            <i class="fas fa-check"></i> Напомнил
+                        </button>
+                        <button class="btn-exclude" onclick="excludeContractor(${contractor.contractor_id}, '${(contractor.login || '').replace(/'/g, "\\'")}')">
+                            <i class="fas fa-ban"></i> Исключить
+                        </button>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+    
+    // Обновление счетчика ожидающих
+    function updatePendingCount() {
+        document.getElementById('pendingCount').textContent = contractorsData.length;
+    }
+    
+    // Открытие переписки с контрагентом
+    async function openConversation(contractorId, platformId, platformUserId, buyerUrlMask) {
+        // Находим контрагента в данных
+        const contractor = contractorsData.find(c => c.contractor_id === contractorId);
+        if (!contractor) {
+            alert('Контрагент не найден');
+            return;
+        }
+        
+        // Находим торговую площадку
+        let platform = tradingPlatforms.find(p => p.id === platformId);
+        
+        // Если торговая площадка не найдена, используем uCoin по умолчанию
+        if (!platform) {
+            console.warn(`Торговая площадка не найдена для контрагента ${contractorId}, используем uCoin по умолчанию`);
+            platform = tradingPlatforms.find(p => p.name === 'uCoin' || p.name === 'uCoin.net');
+            
+            // Если uCoin тоже не найден, пытаемся найти любую площадку с uCoin в названии
+            if (!platform) {
+                platform = tradingPlatforms.find(p => p.name && p.name.toLowerCase().includes('ucoin'));
+            }
+            
+            // Если всё ещё не найдено, используем первую доступную площадку
+            if (!platform && tradingPlatforms.length > 0) {
+                platform = tradingPlatforms[0];
+                console.warn(`uCoin не найден, используем первую доступную площадку: ${platform.name}`);
+            }
+            
+            // Если площадка всё ещё не найдена, показываем ошибку
+            if (!platform) {
+                alert('Торговая площадка не найдена и uCoin недоступен');
+                return;
+            }
+            
+            // Обновляем platformId для дальнейшего использования
+            platformId = platform.id;
+            
+            // Обновляем торговую площадку контрагента в базе данных
+            try {
+                const updateResponse = await fetch(`/api/contractors/${contractorId}`, {
+                    method: 'PUT',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ trading_platform_id: platform.id })
+                });
+                
+                if (updateResponse.ok) {
+                    console.log(`Торговая площадка uCoin назначена контрагенту ${contractorId}`);
+                    // Обновляем данные контрагента в локальном массиве
+                    contractor.trading_platform_id = platform.id;
+                } else {
+                    console.warn('Не удалось обновить торговую площадку контрагента в базе данных');
+                }
+            } catch (error) {
+                console.warn('Ошибка при обновлении торговой площадки контрагента:', error);
+            }
+        }
+        
+        // Строим ссылку на переписку
+        let conversationUrl = '';
+        
+        // Для uCoin используем стандартную ссылку: https://ru.ucoin.net/messages/?uid={platform_id}
+        if (platform.name === 'uCoin' || platform.name === 'uCoin.net' || (platform.name && platform.name.toLowerCase().includes('ucoin'))) {
+            if (platformUserId && platformUserId.trim()) {
+                conversationUrl = `https://ru.ucoin.net/messages/?uid=${platformUserId}`;
+            } else {
+                alert('ID пользователя на торговой площадке не указан для этого контрагента');
+                return;
+            }
+        }
+        // Если есть buyer_url_mask у контрагента, используем его
+        else if (buyerUrlMask && buyerUrlMask.trim()) {
+            conversationUrl = buyerUrlMask;
+            // Заменяем плейсхолдеры
+            if (platformUserId) {
+                conversationUrl = conversationUrl.replace('{buyer_id}', platformUserId);
+                conversationUrl = conversationUrl.replace('{ID}', platformUserId);
+            }
+        } else if (platform.buyer_url_mask) {
+            // Используем маску торговой площадки
+            conversationUrl = platform.buyer_url_mask;
+            if (platformUserId) {
+                conversationUrl = conversationUrl.replace('{buyer_id}', platformUserId);
+                conversationUrl = conversationUrl.replace('{ID}', platformUserId);
+            }
+        } else {
+            alert('Ссылка на переписку не настроена для этого контрагента');
+            return;
+        }
+        
+        // Открываем ссылку в новом окне
+        // Напоминание НЕ отмечается автоматически - пользователь сам решит, напомнил ли он
+        window.open(conversationUrl, '_blank');
+    }
+    
+    // Отметить, что напоминание отправлено контрагенту
+    async function markAsReminded(contractorId, contractorLogin) {
+        const confirmMessage = `Отметить, что вы напомнили контрагенту "${contractorLogin || 'Неизвестно'}"?\n\nКонтрагент исчезнет из списка и появится снова через 26 дней (если не будет нового заказа).`;
+        
+        if (!confirm(confirmMessage)) {
+            return;
+        }
+
+        try {
+            const response = await fetch('/api/reminders/mark', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    contractor_id: contractorId
+                })
+            });
+
+            if (response.ok) {
+                console.log('Напоминание отмечено как отправленное для контрагента:', contractorId);
+                // Обновляем список - контрагент исчезнет из списка
+                await refreshReminders();
+            } else {
+                const errorData = await response.json();
+                console.error('Ошибка отметки напоминания:', errorData);
+                alert('Ошибка при отметке напоминания: ' + (errorData.error || 'Неизвестная ошибка'));
+            }
+        } catch (error) {
+            console.error('Ошибка при отправке запроса на отметку напоминания:', error);
+            alert('Ошибка сети при отметке напоминания');
+        }
+    }
+    
+    // Исключить контрагента из ротации напоминаний
+    async function excludeContractor(contractorId, contractorLogin) {
+        const confirmMessage = `Вы уверены, что хотите исключить контрагента "${contractorLogin || 'Неизвестно'}" из ротации напоминаний?\n\nКонтрагент будет автоматически включен обратно при создании нового заказа.`;
+        
+        if (!confirm(confirmMessage)) {
+            return;
+        }
+
+        try {
+            const response = await fetch(`/api/contractors/${contractorId}`, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ tag_inactive: 1 })
+            });
+
+            if (response.ok) {
+                console.log('Контрагент исключен из ротации напоминаний:', contractorId);
+                // Обновляем список после исключения
+                refreshReminders();
+            } else {
+                const errorData = await response.json();
+                console.error('Ошибка при исключении контрагента:', errorData);
+                alert('Ошибка при исключении контрагента: ' + (errorData.error || 'Неизвестная ошибка'));
+            }
+        } catch (error) {
+            console.error('Ошибка при отправке запроса на исключение контрагента:', error);
+            alert('Ошибка сети при исключении контрагента');
+        }
+    }
+    
+    // Обновление списка
+    function refreshReminders() {
+        loadReminders();
+        loadStats();
+    }
+    
+    // Инициализация
+    document.addEventListener('DOMContentLoaded', async function() {
+        await loadTradingPlatforms();
+        await loadReminders();
+        await loadStats();
+        
+        // Автообновление каждые 5 минут
+        setInterval(() => {
+            loadReminders();
+            loadStats();
+        }, 5 * 60 * 1000);
+    });
+</script>
+{% endblock %}
+

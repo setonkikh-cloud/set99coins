@@ -1,0 +1,557 @@
+{% extends "layout.html" %}
+
+{% block title %}Расходы - SET99 CoinsTrade{% endblock %}
+
+{% block nav_expenses_active %}active{% endblock %}
+
+{% block style_extra %}
+        .right-panel {
+            height: 100vh;
+            overflow: hidden;
+        }
+        
+        .content-wrapper {
+            display: flex;
+            flex: 1;
+            gap: 20px;
+            height: 100vh;
+            max-height: 100vh;
+            padding: 20px;
+            overflow: hidden;
+            min-height: 0;
+            box-sizing: border-box;
+        }
+        
+        .main-content {
+            display: flex;
+            width: 100%;
+            height: 100%;
+            max-height: 100%;
+            overflow: hidden;
+            min-height: 0;
+        }
+        
+        .form-panel {
+            width: 400px;
+            min-width: 400px;
+            max-width: 400px;
+            height: 100%;
+            max-height: 100%;
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            padding: 20px;
+            margin-right: 20px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            box-sizing: border-box;
+        }
+        
+        .table-panel {
+            flex: 1;
+            min-width: 600px;
+            height: 100%;
+            max-height: 100%;
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            padding: 20px;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            box-sizing: border-box;
+        }
+        
+        .ag-theme-alpine {
+            flex: 1;
+            margin: 0;
+            min-height: 0;
+            height: 100%;
+        }
+        
+        .expense-form-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 25px;
+            padding-bottom: 15px;
+            border-bottom: 2px solid #e9ecef;
+        }
+        
+        .expense-title {
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: #2c3e50;
+            margin: 0;
+        }
+        
+        .form-group {
+            margin-bottom: 20px;
+        }
+        
+        .form-label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: 500;
+            color: #495057;
+        }
+        
+        .form-control {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ced4da;
+            border-radius: 6px;
+            font-size: 0.9rem;
+            box-sizing: border-box;
+        }
+        
+        .form-control:focus {
+            outline: none;
+            border-color: #007bff;
+            box-shadow: 0 0 0 3px rgba(0,123,255,0.1);
+        }
+        
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            transition: all 0.3s ease;
+        }
+        
+        .btn-primary {
+            background-color: #007bff;
+            color: white;
+        }
+        
+        .btn-primary:hover {
+            background-color: #0056b3;
+        }
+        
+        .btn-success {
+            background-color: #28a745;
+            color: white;
+        }
+        
+        .btn-success:hover {
+            background-color: #1e7e34;
+        }
+        
+        .btn-danger {
+            background-color: #dc3545;
+            color: white;
+        }
+        
+        .btn-danger:hover {
+            background-color: #c82333;
+        }
+        
+        .btn-secondary {
+            background-color: #6c757d;
+            color: white;
+        }
+        
+        .btn-secondary:hover {
+            background-color: #545b62;
+        }
+        
+        .btn-group {
+            display: flex;
+            gap: 10px;
+            margin-top: 20px;
+        }
+        
+        .table-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+        
+        .table-title {
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: #2c3e50;
+            margin: 0;
+        }
+        
+        .table-actions {
+            display: flex;
+            gap: 10px;
+        }
+{% endblock %}
+
+{% block content %}
+<div class="content-wrapper">
+    <div class="main-content">
+        <!-- Форма расходов -->
+        <div class="form-panel">
+            <div class="expense-form-header">
+                <h3 class="expense-title">Расход</h3>
+                <button type="button" class="btn btn-secondary" id="clearFormBtn" onclick="clearExpenseForm()">Новый</button>
+            </div>
+            
+            <form id="expenseForm">
+                <input type="hidden" id="expenseId">
+                
+                <div class="form-group">
+                    <label for="expenseCategory" class="form-label">Категория *</label>
+                    <input type="text" class="form-control" id="expenseCategory" list="categoryList" placeholder="Выберите или введите категорию" required>
+                    <datalist id="categoryList"></datalist>
+                </div>
+                
+                <div class="form-group">
+                    <label for="expenseAmount" class="form-label">Сумма *</label>
+                    <input type="number" class="form-control" id="expenseAmount" step="0.01" min="0.01" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="expenseDate" class="form-label">Дата *</label>
+                    <input type="date" class="form-control" id="expenseDate" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="expenseNote" class="form-label">Примечание</label>
+                    <textarea class="form-control" id="expenseNote" rows="3" placeholder="Дополнительная информация"></textarea>
+                </div>
+                
+                <div class="btn-group">
+                    <button type="submit" class="btn btn-primary" id="saveExpenseBtn">Сохранить</button>
+                    <button type="button" class="btn btn-danger" id="deleteExpenseBtn" onclick="deleteExpense()" style="display: none;">Удалить</button>
+                </div>
+            </form>
+        </div>
+        
+        <!-- Таблица расходов -->
+        <div class="table-panel">
+            <div class="table-header">
+                <h3 class="table-title">Список расходов</h3>
+                <div class="table-actions">
+                    <button type="button" class="btn btn-secondary" onclick="showCategorySummary()" title="Суммы по категориям">
+                        <i class="fas fa-chart-pie"></i> По категориям
+                    </button>
+                    <button type="button" class="btn btn-success" onclick="clearExpenseForm()">
+                        <i class="fas fa-plus"></i> Добавить
+                    </button>
+                </div>
+            </div>
+            
+            <div id="expensesGrid" class="ag-theme-alpine"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+    let expensesGridApi;
+    let selectedExpenseId = null;
+    let categories = [];
+
+    // Инициализация AG-Grid
+    document.addEventListener('DOMContentLoaded', function() {
+        initExpensesGrid();
+        loadCategories();
+        loadExpenses();
+        
+        // Устанавливаем сегодняшнюю дату по умолчанию
+        document.getElementById('expenseDate').valueAsDate = new Date();
+        
+        // Обработчик формы
+        document.getElementById('expenseForm').addEventListener('submit', function(e) {
+            e.preventDefault();
+            saveExpense();
+        });
+    });
+
+    function initExpensesGrid() {
+        const gridOptions = {
+            columnDefs: [
+                { field: 'id', headerName: 'ID', width: 80, sortable: true, hide: true },
+                { 
+                    field: 'expense_date', 
+                    headerName: 'Дата', 
+                    width: 120, 
+                    sortable: true,
+                    sort: 'desc',  // Сортировка по умолчанию от нового к старому
+                    valueFormatter: params => {
+                        if (!params.value) return '';
+                        const date = new Date(params.value);
+                        return date.toLocaleDateString('ru-RU');
+                    }
+                },
+                { field: 'category', headerName: 'Категория', flex: 2, sortable: true, filter: true },
+                { 
+                    field: 'amount', 
+                    headerName: 'Сумма', 
+                    width: 150, 
+                    sortable: true,
+                    valueFormatter: params => {
+                        return params.value ? params.value.toLocaleString('ru-RU', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' ₽' : '';
+                    },
+                    cellStyle: { textAlign: 'right' }
+                },
+                { field: 'note', headerName: 'Примечание', flex: 1, sortable: false }
+            ],
+            defaultColDef: {
+                resizable: true,
+                sortable: true
+            },
+            rowSelection: 'single',
+            onRowClicked: function(event) {
+                loadExpenseIntoForm(event.data);
+            },
+            animateRows: true,
+            pagination: true,
+            paginationPageSize: 50
+        };
+
+        const gridDiv = document.querySelector('#expensesGrid');
+        expensesGridApi = agGrid.createGrid(gridDiv, gridOptions);
+    }
+
+    async function loadExpenses() {
+        try {
+            const response = await fetch('/api/expenses');
+            if (!response.ok) {
+                alert('Ошибка загрузки расходов');
+                return;
+            }
+            
+            const expenses = await response.json();
+            expensesGridApi.setGridOption('rowData', expenses);
+        } catch (error) {
+            console.error('Ошибка загрузки расходов:', error);
+            alert('Ошибка загрузки расходов');
+        }
+    }
+
+    async function loadCategories() {
+        try {
+            const response = await fetch('/api/expenses/categories');
+            if (!response.ok) return;
+            
+            categories = await response.json();
+            const datalist = document.getElementById('categoryList');
+            datalist.innerHTML = '';
+            categories.forEach(cat => {
+                const option = document.createElement('option');
+                option.value = cat;
+                datalist.appendChild(option);
+            });
+        } catch (error) {
+            console.error('Ошибка загрузки категорий:', error);
+        }
+    }
+
+    function loadExpenseIntoForm(expense) {
+        selectedExpenseId = expense.id;
+        document.getElementById('expenseId').value = expense.id;
+        document.getElementById('expenseCategory').value = expense.category || '';
+        document.getElementById('expenseAmount').value = expense.amount || '';
+        
+        // Форматируем дату для input[type="date"]
+        if (expense.expense_date) {
+            const date = new Date(expense.expense_date);
+            document.getElementById('expenseDate').value = date.toISOString().split('T')[0];
+        }
+        
+        document.getElementById('expenseNote').value = expense.note || '';
+        document.getElementById('deleteExpenseBtn').style.display = 'inline-block';
+    }
+
+    function clearExpenseForm() {
+        selectedExpenseId = null;
+        document.getElementById('expenseForm').reset();
+        document.getElementById('expenseId').value = '';
+        document.getElementById('expenseDate').valueAsDate = new Date();
+        document.getElementById('deleteExpenseBtn').style.display = 'none';
+        expensesGridApi.deselectAll();
+    }
+
+    async function saveExpense() {
+        const expenseId = document.getElementById('expenseId').value;
+        const category = document.getElementById('expenseCategory').value.trim();
+        const amount = parseFloat(document.getElementById('expenseAmount').value);
+        const expenseDate = document.getElementById('expenseDate').value;
+        const note = document.getElementById('expenseNote').value.trim();
+
+        if (!category) {
+            alert('Введите категорию');
+            return;
+        }
+
+        if (!amount || amount <= 0) {
+            alert('Введите корректную сумму');
+            return;
+        }
+
+        if (!expenseDate) {
+            alert('Выберите дату');
+            return;
+        }
+
+        const data = {
+            category: category,
+            amount: amount,
+            expense_date: expenseDate,
+            note: note
+        };
+
+        try {
+            let response;
+            if (expenseId) {
+                // Обновление
+                response = await fetch(`/api/expenses/${expenseId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+            } else {
+                // Создание
+                response = await fetch('/api/expenses', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(data)
+                });
+            }
+
+            const result = await response.json();
+
+            if (response.ok && result.success) {
+                clearExpenseForm();
+                await loadExpenses();
+                await loadCategories();
+                alert(expenseId ? 'Расход обновлен' : 'Расход создан');
+            } else {
+                alert('Ошибка: ' + (result.error || 'Неизвестная ошибка'));
+            }
+        } catch (error) {
+            console.error('Ошибка сохранения расхода:', error);
+            alert('Ошибка сохранения расхода');
+        }
+    }
+
+    async function deleteExpense() {
+        const expenseId = document.getElementById('expenseId').value;
+        
+        if (!expenseId) {
+            alert('Выберите расход для удаления');
+            return;
+        }
+
+        if (!confirm('Вы уверены, что хотите удалить этот расход?')) {
+            return;
+        }
+
+        try {
+            const response = await fetch(`/api/expenses/${expenseId}`, {
+                method: 'DELETE'
+            });
+
+            const result = await response.json();
+
+            if (response.ok && result.success) {
+                clearExpenseForm();
+                await loadExpenses();
+                alert('Расход удален');
+            } else {
+                alert('Ошибка: ' + (result.error || 'Неизвестная ошибка'));
+            }
+        } catch (error) {
+            console.error('Ошибка удаления расхода:', error);
+            alert('Ошибка удаления расхода');
+        }
+    }
+
+    // Функция для показа сумм по категориям
+    async function showCategorySummary() {
+        try {
+            const response = await fetch('/api/expenses');
+            if (!response.ok) {
+                alert('Ошибка загрузки данных');
+                return;
+            }
+            
+            const expenses = await response.json();
+            
+            // Группируем по категориям и суммируем
+            const categorySummary = {};
+            expenses.forEach(exp => {
+                const category = exp.category || 'Без категории';
+                if (!categorySummary[category]) {
+                    categorySummary[category] = 0;
+                }
+                categorySummary[category] += exp.amount;
+            });
+            
+            // Сортируем по сумме (от большей к меньшей)
+            const sortedCategories = Object.entries(categorySummary)
+                .sort((a, b) => b[1] - a[1])
+                .map(([category, total]) => ({ category, total }));
+            
+            // Создаем модальное окно
+            const modalHtml = `
+                <div class="modal fade" id="categorySummaryModal" tabindex="-1">
+                    <div class="modal-dialog modal-lg">
+                        <div class="modal-content">
+                            <div class="modal-header">
+                                <h5 class="modal-title">Суммы по категориям</h5>
+                                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                            </div>
+                            <div class="modal-body">
+                                <table class="table table-hover">
+                                    <thead>
+                                        <tr>
+                                            <th>Категория</th>
+                                            <th class="text-end">Сумма</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        ${sortedCategories.map(item => `
+                                            <tr>
+                                                <td><strong>${item.category}</strong></td>
+                                                <td class="text-end"><strong>${item.total.toLocaleString('ru-RU', {minimumFractionDigits: 2, maximumFractionDigits: 2})} ₽</strong></td>
+                                            </tr>
+                                        `).join('')}
+                                    </tbody>
+                                    <tfoot class="table-light">
+                                        <tr>
+                                            <th>ИТОГО:</th>
+                                            <th class="text-end">${sortedCategories.reduce((sum, item) => sum + item.total, 0).toLocaleString('ru-RU', {minimumFractionDigits: 2, maximumFractionDigits: 2})} ₽</th>
+                                        </tr>
+                                    </tfoot>
+                                </table>
+                            </div>
+                            <div class="modal-footer">
+                                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Закрыть</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            
+            // Удаляем старое модальное окно, если есть
+            const oldModal = document.getElementById('categorySummaryModal');
+            if (oldModal) {
+                oldModal.remove();
+            }
+            
+            // Добавляем новое модальное окно
+            document.body.insertAdjacentHTML('beforeend', modalHtml);
+            const modal = new bootstrap.Modal(document.getElementById('categorySummaryModal'));
+            modal.show();
+            
+            // Удаляем модальное окно после закрытия
+            document.getElementById('categorySummaryModal').addEventListener('hidden.bs.modal', function() {
+                this.remove();
+            });
+            
+        } catch (error) {
+            console.error('Ошибка при загрузке данных по категориям:', error);
+            alert('Ошибка при загрузке данных');
+        }
+    }
+</script>
+{% endblock %}
+

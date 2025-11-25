@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "D:\Dropbox\CURSOR2\CoinsTrade\check_specific_differences.py", line 166, in <module>
+    check_specific_differences(old_db, new_db)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "D:\Dropbox\CURSOR2\CoinsTrade\check_specific_differences.py", line 149, in check_specific_differences
+    print(report_text)
+    ~~~~~^^^^^^^^^^^^^
+  File "C:\Users\seton\AppData\Local\Programs\Python\Python314\Lib\encodings\cp1251.py", line 19, in encode
+    return codecs.charmap_encode(input,self.errors,encoding_table)[0]
+           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'charmap' codec can't encode character '\u2713' in position 738: character maps to <undefined>

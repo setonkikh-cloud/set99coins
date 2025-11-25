@@ -1,0 +1,535 @@
+{% extends "layout.html" %}
+
+{% block title %}Страны - SET99 CoinsTrade{% endblock %}
+
+{% block nav_countries_active %}active{% endblock %}
+
+{% block style_extra %}
+        .right-panel {
+            height: 100vh;
+            overflow: hidden;
+        }
+        
+        .content-wrapper {
+            display: flex;
+            flex: 1;
+            gap: 0;
+            height: 100%;
+            padding: 20px;
+            overflow: hidden;
+            min-height: 0;
+        }
+        
+        .card-panel {
+            width: 700px;
+            min-width: 700px;
+            background: white;
+            border-right: 1px solid #e9ecef;
+            border-radius: 8px;
+            margin-right: 20px;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        
+        .table-panel {
+            width: 1200px;
+            min-width: 1200px;
+            background: white;
+            border-radius: 8px;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            min-height: 0;
+            overflow: hidden;
+        }
+        
+        .card-header {
+            padding: 15px 20px;
+            border-bottom: 1px solid #e9ecef;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        
+        .card-header h5 {
+            margin: 0;
+            color: #333;
+            font-weight: 600;
+            font-size: 16px;
+        }
+        
+        .card-body {
+            padding: 20px;
+            flex: 1;
+            overflow-y: auto;
+        }
+        
+        .form-group {
+            margin-bottom: 15px;
+        }
+        
+        .form-group label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: 500;
+            color: #333;
+            font-size: 14px;
+        }
+        
+        .form-control {
+            width: 100%;
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+            box-sizing: border-box;
+        }
+        
+        .form-control:focus {
+            outline: none;
+            border-color: #007bff;
+            box-shadow: 0 0 0 2px rgba(0,123,255,0.25);
+        }
+        
+        .form-control:disabled {
+            background-color: #f8f9fa;
+            color: #6c757d;
+        }
+        
+        .btn {
+            padding: 6px 12px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+            font-weight: 500;
+            text-decoration: none;
+            display: inline-block;
+            text-align: center;
+            transition: all 0.2s;
+        }
+        
+        .btn-primary {
+            background-color: #007bff;
+            color: white;
+        }
+        
+        .btn-primary:hover:not(:disabled) {
+            background-color: #0056b3;
+        }
+        
+        .btn-success {
+            background-color: #28a745;
+            color: white;
+        }
+        
+        .btn-success:hover:not(:disabled) {
+            background-color: #1e7e34;
+        }
+        
+        .btn-danger {
+            background-color: #dc3545;
+            color: white;
+        }
+        
+        .btn-danger:hover:not(:disabled) {
+            background-color: #c82333;
+        }
+        
+        .btn-warning {
+            background-color: #ffc107;
+            color: #212529;
+        }
+        
+        .btn-warning:hover:not(:disabled) {
+            background-color: #e0a800;
+        }
+        
+        .btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+        
+        .table-controls {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 15px;
+        }
+        
+        .search-bar {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+        }
+        
+        .search-bar input {
+            width: 250px;
+        }
+        
+        .action-buttons {
+            display: flex;
+            gap: 8px;
+        }
+        
+        .ag-theme-alpine {
+            flex: 1;
+            margin: 0;
+            min-height: 0;
+            height: 100%;
+        }
+        
+        .flag-display {
+            width: 30px;
+            height: 20px;
+            object-fit: cover;
+            border-radius: 2px;
+        }
+        
+        .friendly-badge {
+            background-color: #28a745;
+            color: white;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: 500;
+        }
+        
+        .unfriendly-badge {
+            background-color: #dc3545;
+            color: white;
+            padding: 2px 8px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: 500;
+        }
+{% endblock %}
+
+{% block content %}
+        <div class="content-wrapper">
+            <div class="card-panel">
+                <div class="card-header">
+                    <h5>Карточка страны</h5>
+                    <div>
+                        <button class="btn btn-primary btn-sm" id="new-country-btn">
+                            <i class="fas fa-plus"></i> Новый
+                        </button>
+                        <button class="btn btn-success btn-sm" id="save-country-btn">
+                            <i class="fas fa-save"></i> Сохранить
+                        </button>
+                        <button class="btn btn-danger btn-sm" id="delete-country-btn">
+                            <i class="fas fa-trash"></i> Удалить
+                        </button>
+                    </div>
+                </div>
+                <div class="card-body">
+                    <form id="country-form">
+                        <input type="hidden" id="country-id">
+                        
+                        <div class="form-group">
+                            <label for="country-name">Название страны:</label>
+                            <input type="text" id="country-name" class="form-control" placeholder="Введите название страны">
+                        </div>
+                        
+                        <div class="form-group">
+                            <label for="country-code">Код страны:</label>
+                            <input type="text" id="country-code" class="form-control" placeholder="Например: RU, BY, KZ" maxlength="2">
+                        </div>
+                        
+                        <div class="form-group">
+                            <label for="country-flag">Флаг страны:</label>
+                            <input type="text" id="country-flag" class="form-control" placeholder="/static/images/flags/ru.svg">
+                        </div>
+                        
+                        <div class="form-group">
+                            <label>
+                                <input type="checkbox" id="is-friendly"> Дружественная страна
+                            </label>
+                            <small class="form-text text-muted">
+                                Дружественные страны отображаются в выборе для контрагентов
+                            </small>
+                        </div>
+                    </form>
+                </div>
+            </div>
+            
+            <div class="table-panel">
+                <div class="card-header">
+                    <h5>Список стран</h5>
+                    <div class="table-controls">
+                        <div class="search-bar">
+                            <input type="text" id="search-input" class="form-control" placeholder="Поиск по названию или коду...">
+                            <button class="btn btn-info btn-sm" id="search-button">
+                                <i class="fas fa-search"></i>
+                            </button>
+                        </div>
+                        <div class="action-buttons">
+                            <button class="btn btn-warning btn-sm" id="edit-button" disabled>
+                                <i class="fas fa-edit"></i> Редактировать
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                <div id="countries-grid" class="ag-theme-alpine"></div>
+            </div>
+        </div>
+{% endblock %}
+
+{% block scripts_extra %}
+    <script>
+        let gridApi;
+        let selectedCountryId = null;
+        let isEditing = false;
+        let hasUnsavedChanges = false;
+
+        const columnDefs = [
+            {
+                headerName: 'ID',
+                field: 'id',
+                width: 80,
+                sortable: true,
+                filter: 'agNumberColumnFilter'
+            },
+            {
+                headerName: 'Флаг',
+                field: 'flag_url',
+                width: 80,
+                cellRenderer: (params) => {
+                    if (params.value) {
+                        return `<img src="${params.value}" class="flag-display" alt="Флаг">`;
+                    }
+                    return '';
+                }
+            },
+            {
+                headerName: 'Название',
+                field: 'name',
+                flex: 1,
+                sortable: true,
+                filter: 'agTextColumnFilter'
+            },
+            {
+                headerName: 'Код',
+                field: 'code',
+                width: 100,
+                sortable: true,
+                filter: 'agTextColumnFilter'
+            },
+            {
+                headerName: 'Статус',
+                field: 'is_friendly',
+                width: 120,
+                cellRenderer: (params) => {
+                    if (params.value === 1) {
+                        return '<span class="friendly-badge">Дружественная</span>';
+                    } else {
+                        return '<span class="unfriendly-badge">Не дружественная</span>';
+                    }
+                }
+            }
+        ];
+
+        // Инициализация таблицы
+        function initGrid() {
+            const gridDiv = document.querySelector('#countries-grid');
+            const gridOptions = {
+                columnDefs: columnDefs,
+                rowData: [],
+                defaultColDef: {
+                    resizable: true,
+                    sortable: true,
+                    filter: true
+                },
+                rowSelection: 'single',
+                onRowClicked: onRowClicked,
+                onRowDoubleClicked: onRowDoubleClicked,
+                onGridReady: (params) => {
+                    gridApi = params.api;
+                    console.log('AG-Grid готов, gridApi:', gridApi);
+                }
+            };
+            
+            new agGrid.Grid(gridDiv, gridOptions);
+        }
+
+        // Загрузка данных стран
+        async function loadCountries() {
+            try {
+                const response = await fetch('/api/countries');
+                const countries = await response.json();
+                
+                // Получаем все страны (не только дружественные)
+                const allCountriesResponse = await fetch('/api/all-countries');
+                const allCountries = await allCountriesResponse.json();
+                
+                if (gridApi && gridApi.setRowData) {
+                    gridApi.setRowData(allCountries);
+                    gridApi.sizeColumnsToFit();
+                    console.log('Данные загружены в AG-Grid:', allCountries.length, 'стран');
+                } else {
+                    console.error('gridApi не готов или метод setRowData недоступен');
+                    console.log('gridApi:', gridApi);
+                }
+            } catch (error) {
+                console.error('Ошибка загрузки стран:', error);
+            }
+        }
+
+        // Обработчик клика по строке
+        function onRowClicked(event) {
+            if (hasUnsavedChanges) {
+                if (confirm('У вас есть несохраненные изменения. Сохранить?')) {
+                    saveCountry();
+                }
+            }
+            
+            selectedCountryId = event.data.id;
+            loadCountryIntoForm(event.data);
+            document.getElementById('edit-button').disabled = false;
+        }
+
+        // Обработчик двойного клика
+        function onRowDoubleClicked(event) {
+            selectedCountryId = event.data.id;
+            loadCountryIntoForm(event.data);
+            setEditingMode(true);
+            document.getElementById('edit-button').disabled = true;
+        }
+
+        // Загрузка данных страны в форму
+        function loadCountryIntoForm(country) {
+            document.getElementById('country-id').value = country.id;
+            document.getElementById('country-name').value = country.name || '';
+            document.getElementById('country-code').value = country.code || '';
+            document.getElementById('country-flag').value = country.flag_url || '';
+            document.getElementById('is-friendly').checked = country.is_friendly === 1;
+            
+            setEditingMode(false);
+            hasUnsavedChanges = false;
+        }
+
+        // Установка режима редактирования
+        function setEditingMode(editing) {
+            isEditing = editing;
+            const form = document.getElementById('country-form');
+            const inputs = form.querySelectorAll('input, select, textarea');
+            
+            inputs.forEach(input => {
+                input.disabled = !editing;
+            });
+            
+            // Кнопки управления
+            document.getElementById('save-country-btn').disabled = !editing;
+            document.getElementById('delete-country-btn').disabled = !editing;
+            document.getElementById('new-country-btn').disabled = editing;
+        }
+
+        // Сохранение страны
+        async function saveCountry() {
+            const formData = {
+                name: document.getElementById('country-name').value,
+                code: document.getElementById('country-code').value,
+                flag_url: document.getElementById('country-flag').value,
+                is_friendly: document.getElementById('is-friendly').checked ? 1 : 0
+            };
+
+            const countryId = document.getElementById('country-id').value;
+            const url = countryId ? `/api/countries/${countryId}` : '/api/countries';
+            const method = countryId ? 'PUT' : 'POST';
+
+            try {
+                const response = await fetch(url, {
+                    method: method,
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(formData)
+                });
+
+                if (response.ok) {
+                    alert('Страна сохранена успешно!');
+                    setEditingMode(false);
+                    hasUnsavedChanges = false;
+                    loadCountries();
+                } else {
+                    const error = await response.json();
+                    alert('Ошибка сохранения: ' + error.error);
+                }
+            } catch (error) {
+                console.error('Ошибка сохранения страны:', error);
+                alert('Ошибка сохранения страны');
+            }
+        }
+
+        // Очистка формы
+        function clearForm() {
+            document.getElementById('country-form').reset();
+            document.getElementById('country-id').value = '';
+            selectedCountryId = null;
+            setEditingMode(false);
+            hasUnsavedChanges = false;
+            document.getElementById('edit-button').disabled = true;
+        }
+
+        // Инициализация при загрузке страницы
+        document.addEventListener('DOMContentLoaded', function() {
+            initGrid();
+            loadCountries();
+
+            // Обработчики кнопок
+            document.getElementById('new-country-btn').addEventListener('click', () => {
+                if (hasUnsavedChanges) {
+                    if (confirm('У вас есть несохраненные изменения. Сохранить?')) {
+                        saveCountry();
+                    }
+                }
+                clearForm();
+                setEditingMode(true);
+            });
+
+            document.getElementById('save-country-btn').addEventListener('click', saveCountry);
+
+            document.getElementById('delete-country-btn').addEventListener('click', async () => {
+                if (!selectedCountryId) {
+                    alert('Выберите страну для удаления');
+                    return;
+                }
+
+                if (confirm('Вы уверены, что хотите удалить эту страну?')) {
+                    try {
+                        const response = await fetch(`/api/countries/${selectedCountryId}`, {
+                            method: 'DELETE'
+                        });
+
+                        if (response.ok) {
+                            alert('Страна удалена успешно!');
+                            clearForm();
+                            loadCountries();
+                        } else {
+                            const error = await response.json();
+                            alert('Ошибка удаления: ' + error.error);
+                        }
+                    } catch (error) {
+                        console.error('Ошибка удаления страны:', error);
+                        alert('Ошибка удаления страны');
+                    }
+                }
+            });
+
+            document.getElementById('edit-button').addEventListener('click', () => {
+                if (selectedCountryId) {
+                    setEditingMode(true);
+                }
+            });
+
+            // Отслеживание изменений в форме
+            const formInputs = document.querySelectorAll('#country-form input, #country-form select, #country-form textarea');
+            formInputs.forEach(input => {
+                input.addEventListener('input', () => {
+                    hasUnsavedChanges = true;
+                });
+            });
+        });
+    </script>
+{% endblock %}

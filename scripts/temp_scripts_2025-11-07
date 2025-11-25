@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Проверка заказа 39139"""
+
+import sqlite3
+import os
+
+DB_PATH = os.path.join(os.path.dirname(__file__), 'dataexpress_clean.db')
+
+conn = sqlite3.connect(DB_PATH)
+conn.row_factory = sqlite3.Row
+cursor = conn.cursor()
+
+cursor.execute('''
+    SELECT 
+        id, 
+        status, 
+        payment_status, 
+        total_amount, 
+        owed_amount,
+        coin_value,
+        delivery_cost,
+        discount,
+        created_at,
+        updated_at
+    FROM orders
+    WHERE id = 39139
+''')
+
+order = cursor.fetchone()
+if order:
+    print(f"Заказ {order['id']}:")
+    print(f"  Статус: {order['status']}")
+    print(f"  Статус оплаты: {order['payment_status']}")
+    print(f"  Общая сумма: {order['total_amount']}")
+    print(f"  Задолженность: {order['owed_amount']}")
+    print(f"  Стоимость монет: {order['coin_value']}")
+    print(f"  Доставка: {order['delivery_cost']}")
+    print(f"  Скидка: {order['discount']}")
+    print(f"  Создан: {order['created_at']}")
+    print(f"  Обновлен: {order['updated_at']}")
+    
+    # Проверяем позиции заказа
+    cursor.execute('''
+        SELECT 
+            supply_id,
+            quantity,
+            unit_price,
+            total_price
+        FROM order_items
+        WHERE order_id = 39139
+    ''')
+    
+    items = cursor.fetchall()
+    print(f"\nПозиции заказа ({len(items)} шт.):")
+    for item in items:
+        print(f"  Поставка {item['supply_id']}: {item['quantity']} шт. x {item['unit_price']} = {item['total_price']}")
+    
+    # Проверяем расчет
+    total_amount = float(order['total_amount'] or 0)
+    owed_amount = float(order['owed_amount'] or 0)
+    paid_amount = total_amount - owed_amount
+    
+    print(f"\nРасчет:")
+    print(f"  Общая сумма: {total_amount}")
+    print(f"  Задолженность: {owed_amount}")
+    print(f"  Оплачено: {paid_amount}")
+    print(f"  Процент оплаты: {(paid_amount / total_amount * 100) if total_amount > 0 else 0:.2f}%")
+else:
+    print("Заказ не найден")
+
+conn.close()
+

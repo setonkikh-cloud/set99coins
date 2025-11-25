@@ -1,0 +1,63 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""Анализ структуры старого файла заказа"""
+
+import sys
+import os
+
+try:
+    import xlrd
+except ImportError:
+    print("Устанавливаю xlrd...")
+    os.system("pip install xlrd")
+    import xlrd
+
+file_path = r"D:\Dropbox\CURSOR2\CoinsTrade\xls\orders\order-2295023_5.xls"
+
+print(f"Анализ файла: {file_path}\n")
+print("=" * 80)
+
+try:
+    # Открываем файл
+    workbook = xlrd.open_workbook(file_path)
+    print(f"Количество листов: {workbook.nsheets}")
+    
+    # Анализируем каждый лист
+    for sheet_idx in range(workbook.nsheets):
+        sheet = workbook.sheet_by_index(sheet_idx)
+        print(f"\n{'=' * 80}")
+        print(f"Лист #{sheet_idx + 1}: '{sheet.name}'")
+        print(f"Строк: {sheet.nrows}, Колонок: {sheet.ncols}")
+        print(f"{'=' * 80}\n")
+        
+        # Показываем первые 30 строк
+        max_rows = min(30, sheet.nrows)
+        for row_idx in range(max_rows):
+            row_data = []
+            for col_idx in range(sheet.ncols):
+                cell = sheet.cell(row_idx, col_idx)
+                cell_value = cell.value
+                # Ограничиваем длину для читаемости
+                if isinstance(cell_value, str) and len(cell_value) > 50:
+                    cell_value = cell_value[:50] + "..."
+                row_data.append(cell_value)
+            print(f"Строка {row_idx + 1}: {row_data}")
+        
+        if sheet.nrows > max_rows:
+            print(f"\n... (показано {max_rows} из {sheet.nrows} строк)")
+        
+        # Показываем типы данных в первой строке (заголовки)
+        if sheet.nrows > 0:
+            print(f"\nТипы данных в первой строке (заголовки):")
+            for col_idx in range(min(15, sheet.ncols)):  # Показываем первые 15 колонок
+                cell = sheet.cell(0, col_idx)
+                cell_type = xlrd.sheet.CELL_TYPE_NAME.get(cell.ctype, 'unknown')
+                print(f"  Колонка {col_idx + 1} ({cell_type}): {repr(cell.value)}")
+    
+except Exception as e:
+    print(f"Ошибка при чтении файла: {e}")
+    import traceback
+    traceback.print_exc()
+
+
+

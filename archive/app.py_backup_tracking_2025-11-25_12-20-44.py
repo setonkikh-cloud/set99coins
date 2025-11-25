@@ -1,0 +1,7306 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+DataExpress 4.0 - Новое приложение с нуля
+Страница контрагентов
+"""
+
+from flask import Flask, render_template, jsonify, request, send_from_directory, redirect, Response
+import sqlite3
+import json
+import os
+import time
+import requests
+import datetime
+import re
+import pandas as pd
+from werkzeug.utils import secure_filename
+
+from blueprints.analytics import analytics_bp
+from blueprints.reminders import reminders_bp
+from blueprints.supplies import supplies_bp
+
+# Попытка загрузить переменные окружения из .env файла
+try:
+    from dotenv import load_dotenv, dotenv_values
+    import os as os_module
+    # Получаем путь к директории скрипта
+    script_dir = os_module.path.dirname(os_module.path.abspath(__file__))
+    env_path = os_module.path.join(script_dir, '.env')
+    # Загружаем .env файл из той же папки где находится app.py
+    # Явно указываем кодировку UTF-8 для правильного чтения
+    load_dotenv(env_path, encoding='utf-8', override=True)
+    print(f"DEBUG: Пытаюсь загрузить .env из: {env_path}")
+    print(f"DEBUG: Файл .env существует: {os_module.path.exists(env_path)}")
+    # Проверяем что ключи действительно загрузились
+    test_cid = os.getenv('CDEK_CLIENT_ID', '')
+    if test_cid:
+        print(f"DEBUG: После load_dotenv CLIENT_ID длина: {len(test_cid)}, первые 10: {test_cid[:10]}")
+    else:
+        print("DEBUG: После load_dotenv CLIENT_ID пустой!")
+except ImportError:
+    # Библиотека python-dotenv не установлена, но это не критично
+    # Переменные окружения можно задать через системные настройки
+    print("DEBUG: python-dotenv не установлен")
+except Exception as e:
+    print(f"DEBUG: Ошибка при загрузке .env: {e}")
+    import traceback
+    traceback.print_exc()
+
+app = Flask(__name__, static_folder='static')
+app.register_blueprint(analytics_bp)
+app.register_blueprint(reminders_bp)
+app.register_blueprint(supplies_bp)
+
+# Конфигурация
+DATABASE = 'dataexpress_clean.db'
+UPLOAD_FOLDER = 'uploaded_files'
+ALLOWED_EXTENSIONS = {'xlsx', 'xls'}
+
+# Конфиг CDEK (можно задать через переменные окружения или .env файл)
+CDEK_CLIENT_ID = os.getenv('CDEK_CLIENT_ID', '')
+CDEK_CLIENT_SECRET = os.getenv('CDEK_CLIENT_SECRET', '')
+
+# Конфиг Почты России (можно задать через переменные окружения или .env файл)
+RUSSIAN_POST_LOGIN = os.getenv('RUSSIAN_POST_LOGIN', '')
+RUSSIAN_POST_PASSWORD = os.getenv('RUSSIAN_POST_PASSWORD', '')
+# API Почты России использует SOAP, адрес сервиса согласно спецификации
+RUSSIAN_POST_API_URL = 'https://tracking.russianpost.ru/rtm34'
+
+# Логируем, загрузились ли ключи (но не показываем сами ключи!)
+has_client_id = bool(CDEK_CLIENT_ID and CDEK_CLIENT_ID.strip())
+has_client_secret = bool(CDEK_CLIENT_SECRET and CDEK_CLIENT_SECRET.strip())
+print(f"DEBUG CDEK_CONFIG: CLIENT_ID установлен: {'Да (' + str(len(CDEK_CLIENT_ID)) + ' символов)' if has_client_id else 'НЕТ'}, CLIENT_SECRET установлен: {'Да (' + str(len(CDEK_CLIENT_SECRET)) + ' символов)' if has_client_secret else 'НЕТ'}")
+
+has_post_login = bool(RUSSIAN_POST_LOGIN and RUSSIAN_POST_LOGIN.strip())
+has_post_password = bool(RUSSIAN_POST_PASSWORD and RUSSIAN_POST_PASSWORD.strip())
+print(f"DEBUG POST_CONFIG: LOGIN установлен: {'Да (' + str(len(RUSSIAN_POST_LOGIN)) + ' символов)' if has_post_login else 'НЕТ'}, PASSWORD установлен: {'Да (' + str(len(RUSSIAN_POST_PASSWORD)) + ' символов)' if has_post_password else 'НЕТ'}")
+CDEK_OAUTH_URL = 'https://api.cdek.ru/v2/oauth/token'
+CDEK_OAUTH_URL_SANDBOX = 'https://api.edu.cdek.ru/v2/oauth/token'
+CDEK_API_URL = 'https://api.cdek.ru/v2/'
+CDEK_API_URL_SANDBOX = 'https://api.edu.cdek.ru/v2/'
+# Правильный endpoint для отслеживания - /orders с параметром cdek_number
+CDEK_TRACK_URL = CDEK_API_URL + 'orders'
+CDEK_TRACK_URL_SANDBOX = CDEK_API_URL_SANDBOX + 'orders'
+
+# Кэш Access Token CDEK в памяти процесса
+_cdek_token_cache = {
+    'access_token': None,
+    'expires_at': 0
+}
+
+def get_cdek_access_token() -> str:
+    # ВСЕГДА читаем ключи напрямую из переменных окружения с перезагрузкой .env
+    # Это нужно потому что Flask reloader может искажать глобальные переменные
+    try:
+        from dotenv import load_dotenv
+        import os as os_module
+        script_dir = os_module.path.dirname(os_module.path.abspath(__file__))
+        env_path = os_module.path.join(script_dir, '.env')
+        # Явно указываем кодировку и override для перезаписи
+        load_dotenv(env_path, encoding='utf-8', override=True)
+        current_client_id = os.getenv('CDEK_CLIENT_ID', '')
+        current_client_secret = os.getenv('CDEK_CLIENT_SECRET', '')
+    except Exception as e:
+        # Если не удалось загрузить из .env, пробуем из глобальных переменных
+        print(f"DEBUG get_cdek_access_token: ошибка при загрузке .env: {e}")
+        current_client_id = CDEK_CLIENT_ID or os.getenv('CDEK_CLIENT_ID', '')
+        current_client_secret = CDEK_CLIENT_SECRET or os.getenv('CDEK_CLIENT_SECRET', '')
+    
+    if not current_client_id or not current_client_secret:
+        print(f"DEBUG get_cdek_access_token: ключи не установлены! CLIENT_ID длина: {len(current_client_id)}, CLIENT_SECRET длина: {len(current_client_secret)}")
+        return ''
+    
+    # Проверяем правильность ключа (должен начинаться с 9e1bPGqY)
+    if len(current_client_id) >= 10 and current_client_id[:10] != '9e1bPGqYJ':
+        print(f"DEBUG get_cdek_access_token: ВНИМАНИЕ! CLIENT_ID выглядит неправильно: первые 10 символов: {current_client_id[:10]}, должно быть: 9e1bPGqYJ")
+    
+    now = time.time()
+    if _cdek_token_cache['access_token'] and _cdek_token_cache['expires_at'] - 60 > now:
+        print("DEBUG get_cdek_access_token: используем кэшированный токен")
+        return _cdek_token_cache['access_token']
+    
+    print(f"DEBUG get_cdek_access_token: запрашиваем новый токен (CLIENT_ID длина: {len(current_client_id)})")
+    
+    # В CDEK OAuth параметры должны быть в теле (x-www-form-urlencoded)
+    def request_token(url):
+        return requests.post(
+            url,
+            data={
+                'grant_type': 'client_credentials',
+                'client_id': current_client_id,
+                'client_secret': current_client_secret,
+            },
+            headers={'Accept': 'application/json'},
+            timeout=15,
+        )
+
+    # Пытаемся в проде, затем в песочнице
+    print(f"DEBUG get_cdek_access_token: пробуем {CDEK_OAUTH_URL}")
+    print(f"DEBUG get_cdek_access_token: используем CLIENT_ID длиной {len(current_client_id)}, первые 10 символов: {current_client_id[:10]}...")
+    resp = request_token(CDEK_OAUTH_URL)
+    print(f"DEBUG get_cdek_access_token: ответ от {CDEK_OAUTH_URL}, статус={resp.status_code}")
+    if resp.status_code == 401:
+        error_text = resp.text[:300] if resp.text else 'нет текста'
+        print(f"DEBUG get_cdek_access_token: ошибка 401, ответ: {error_text}")
+        print(f"DEBUG get_cdek_access_token: пробуем sandbox {CDEK_OAUTH_URL_SANDBOX}")
+        resp = request_token(CDEK_OAUTH_URL_SANDBOX)
+        print(f"DEBUG get_cdek_access_token: ответ от sandbox, статус={resp.status_code}")
+        if resp.status_code == 401:
+            error_text = resp.text[:300] if resp.text else 'нет текста'
+            print(f"DEBUG get_cdek_access_token: ошибка 401 в sandbox, ответ: {error_text}")
+    
+    if resp.status_code != 200:
+        print(f"DEBUG get_cdek_access_token: ошибка получения токена, статус={resp.status_code}, ответ={resp.text[:200]}")
+        resp.raise_for_status()
+    
+    data = resp.json()
+    token = data.get('access_token', '')
+    expires_in = int(data.get('expires_in', 3600))
+    print(f"DEBUG get_cdek_access_token: токен получен, длина={len(token)}, expires_in={expires_in}")
+    _cdek_token_cache['access_token'] = token
+    _cdek_token_cache['expires_at'] = now + expires_in
+    return token
+
+def get_db_connection():
+    """Получает соединение с базой данных"""
+    conn = sqlite3.connect(DATABASE)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def merge_duplicate_supplies_in_order(order_id):
+    """
+    Объединяет дублирующиеся поставки в заказе.
+    Если в заказе есть несколько позиций с одним supply_id,
+    объединяет их в одну (суммирует quantity, total_price, commission_share, loan_repayment).
+    """
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем все позиции заказа, группируем по supply_id
+        cursor.execute('''
+            SELECT 
+                supply_id,
+                SUM(quantity) as total_quantity,
+                SUM(total_price) as total_price_sum,
+                SUM(commission_share) as total_commission,
+                SUM(loan_repayment) as total_loan_repayment,
+                GROUP_CONCAT(coin_description, '; ') as descriptions,
+                MIN(id) as first_item_id
+            FROM order_items
+            WHERE order_id = ? AND supply_id IS NOT NULL
+            GROUP BY supply_id
+            HAVING COUNT(*) > 1
+        ''', (order_id,))
+        
+        duplicates = cursor.fetchall()
+        
+        if not duplicates:
+            conn.close()
+            return 0  # Нет дубликатов
+        
+        merged_count = 0
+        for dup in duplicates:
+            supply_id = dup['supply_id'] if hasattr(dup, 'keys') else dup[0]
+            total_quantity = float(dup['total_quantity'] if hasattr(dup, 'keys') else dup[1])
+            total_price_sum = float(dup['total_price_sum'] if hasattr(dup, 'keys') else dup[2])
+            total_commission = float(dup['total_commission'] if hasattr(dup, 'keys') else dup[3])
+            total_loan_repayment = float(dup['total_loan_repayment'] if hasattr(dup, 'keys') else dup[4])
+            descriptions = dup['descriptions'] if hasattr(dup, 'keys') else dup[5]
+            first_item_id = dup['first_item_id'] if hasattr(dup, 'keys') else dup[6]
+            
+            # Обновляем первую позицию суммированными значениями
+            cursor.execute('''
+                UPDATE order_items SET
+                    quantity = ?,
+                    total_price = ?,
+                    commission_share = ?,
+                    loan_repayment = ?,
+                    coin_description = ?
+                WHERE id = ?
+            ''', (total_quantity, total_price_sum, total_commission, total_loan_repayment, descriptions, first_item_id))
+            
+            # Удаляем остальные дубликаты с этим supply_id
+            cursor.execute('''
+                DELETE FROM order_items
+                WHERE order_id = ? AND supply_id = ? AND id != ?
+            ''', (order_id, supply_id, first_item_id))
+            
+            merged_count += 1
+        
+        conn.commit()
+        conn.close()
+        
+        if merged_count > 0:
+            print(f"DEBUG: Объединено {merged_count} дублирующихся поставок в заказе {order_id}")
+        
+        return merged_count
+        
+    except Exception as e:
+        print(f"Ошибка при объединении дублирующихся поставок в заказе {order_id}: {e}")
+        import traceback
+        traceback.print_exc()
+        return 0
+
+def subtract_from_order_36857(imported_order_id):
+    """
+    Вычитает монеты из заказа №36857 после импорта старого заказа.
+    Для каждой позиции импортированного заказа находит соответствующую позицию
+    в заказе 36857 (с тем же supply_id) и вычитает quantity и total_price.
+    """
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Находим заказ 36857
+        cursor.execute('SELECT id FROM orders WHERE id = 36857 OR ucoin_order_id = ?', ('55555555',))
+        order_36857 = cursor.fetchone()
+        
+        if not order_36857:
+            print("DEBUG: Заказ 36857 не найден, пропускаем вычитание")
+            conn.close()
+            return
+        
+        order_36857_id = order_36857['id'] if hasattr(order_36857, 'keys') else order_36857[0]
+        
+        # Получаем все позиции импортированного заказа
+        cursor.execute('''
+            SELECT supply_id, quantity, total_price
+            FROM order_items
+            WHERE order_id = ? AND supply_id IS NOT NULL
+        ''', (imported_order_id,))
+        
+        imported_items = cursor.fetchall()
+        
+        if not imported_items:
+            conn.close()
+            return
+        
+        subtracted_count = 0
+        for item in imported_items:
+            supply_id = item['supply_id'] if hasattr(item, 'keys') else item[0]
+            quantity_to_subtract = float(item['quantity'] if hasattr(item, 'keys') else item[1])
+            price_to_subtract = float(item['total_price'] if hasattr(item, 'keys') else item[2])
+            
+            if not supply_id or quantity_to_subtract <= 0:
+                continue
+            
+            # Находим позиции в заказе 36857 с таким же supply_id, где хватает монет
+            cursor.execute('''
+                SELECT id, quantity, total_price
+                FROM order_items
+                WHERE order_id = ? AND supply_id = ? AND quantity >= ?
+                ORDER BY id
+                LIMIT 1
+            ''', (order_36857_id, supply_id, quantity_to_subtract))
+            
+            target_item = cursor.fetchone()
+            
+            if target_item:
+                # Вычитаем из найденной позиции
+                target_id = target_item['id'] if hasattr(target_item, 'keys') else target_item[0]
+                current_quantity = float(target_item['quantity'] if hasattr(target_item, 'keys') else target_item[1])
+                current_price = float(target_item['total_price'] if hasattr(target_item, 'keys') else target_item[2])
+                
+                new_quantity = current_quantity - quantity_to_subtract
+                new_price = current_price - price_to_subtract
+                
+                if new_quantity <= 0 or new_price <= 0:
+                    # Удаляем позицию, если после вычитания ничего не осталось
+                    cursor.execute('DELETE FROM order_items WHERE id = ?', (target_id,))
+                    print(f"DEBUG: Удалена позиция {target_id} из заказа 36857 (supply_id={supply_id})")
+                else:
+                    # Обновляем позицию
+                    cursor.execute('''
+                        UPDATE order_items SET
+                            quantity = ?,
+                            total_price = ?
+                        WHERE id = ?
+                    ''', (new_quantity, new_price, target_id))
+                    print(f"DEBUG: Вычтено из позиции {target_id} в заказе 36857: qty={quantity_to_subtract}, price={price_to_subtract} (supply_id={supply_id})")
+                
+                subtracted_count += 1
+            else:
+                # Если не нашли позицию с достаточным количеством, ищем любую позицию с таким supply_id
+                cursor.execute('''
+                    SELECT id, quantity, total_price
+                    FROM order_items
+                    WHERE order_id = ? AND supply_id = ?
+                    ORDER BY quantity DESC
+                    LIMIT 1
+                ''', (order_36857_id, supply_id))
+                
+                any_item = cursor.fetchone()
+                if any_item:
+                    target_id = any_item['id'] if hasattr(any_item, 'keys') else any_item[0]
+                    current_quantity = float(any_item['quantity'] if hasattr(any_item, 'keys') else any_item[1])
+                    current_price = float(any_item['total_price'] if hasattr(any_item, 'keys') else any_item[2])
+                    
+                    new_quantity = max(0, current_quantity - quantity_to_subtract)
+                    new_price = max(0, current_price - price_to_subtract)
+                    
+                    if new_quantity <= 0 or new_price <= 0:
+                        cursor.execute('DELETE FROM order_items WHERE id = ?', (target_id,))
+                        print(f"DEBUG: Удалена позиция {target_id} из заказа 36857 (supply_id={supply_id}, было недостаточно)")
+                    else:
+                        cursor.execute('''
+                            UPDATE order_items SET
+                                quantity = ?,
+                                total_price = ?
+                            WHERE id = ?
+                        ''', (new_quantity, new_price, target_id))
+                        print(f"DEBUG: Вычтено из позиции {target_id} в заказе 36857: qty={quantity_to_subtract}, price={price_to_subtract} (supply_id={supply_id}, было недостаточно)")
+                    
+                    subtracted_count += 1
+                else:
+                    print(f"DEBUG: В заказе 36857 не найдена позиция с supply_id={supply_id}, пропускаем")
+        
+        # Пересчитываем total_amount заказа 36857
+        cursor.execute('''
+            SELECT COALESCE(SUM(total_price), 0) as total_amount,
+                   COALESCE(SUM(quantity), 0) as total_quantity
+            FROM order_items
+            WHERE order_id = ?
+        ''', (order_36857_id,))
+        
+        totals = cursor.fetchone()
+        if totals:
+            new_total_amount = float(totals['total_amount'] if hasattr(totals, 'keys') else totals[0])
+            new_total_quantity = float(totals['total_quantity'] if hasattr(totals, 'keys') else totals[1])
+            
+            cursor.execute('''
+                UPDATE orders SET
+                    total_amount = ?,
+                    quantity = ?
+                WHERE id = ?
+            ''', (new_total_amount, new_total_quantity, order_36857_id))
+        
+        conn.commit()
+        conn.close()
+        
+        if subtracted_count > 0:
+            print(f"DEBUG: Вычтено {subtracted_count} позиций из заказа 36857 после импорта заказа {imported_order_id}")
+        
+    except Exception as e:
+        print(f"Ошибка при вычитании из заказа 36857: {e}")
+        import traceback
+        traceback.print_exc()
+
+def fix_encoding(text):
+    """Исправляет кодировку текста"""
+    if not text:
+        return text
+    
+    if isinstance(text, str):
+        # Проверяем, есть ли в тексте символы замены (показывает, что кодировка уже исправлена)
+        if '\ufffd' in text or '?' in text:
+            # Текст уже был обработан, возвращаем как есть
+            return text
+        
+        try:
+            # Пытаемся декодировать как cp1251 и перекодировать в utf-8
+            return text.encode('cp1251').decode('utf-8')
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            # Если не получается, возвращаем как есть
+            return text
+    
+    return text
+
+def get_contractor_type_name(type_code):
+    """Получает название роли контрагента по коду"""
+    if type_code is None:
+        return "Поставщик"
+    
+    # Новая логика для ролей
+    if type_code == 1:
+        return "Покупатель"
+    elif type_code == 2:
+        return "Поставщик"
+    elif type_code == 3:
+        return "Покупатель и Поставщик"
+    elif type_code == 4:
+        return "Покупатель, Поставщик и Комиссионер"
+    elif type_code == 5:
+        return "Поставщик и Комиссионер"
+    else:
+        # Для остальных типов - по умолчанию покупатель
+        return "Покупатель"
+
+@app.route('/')
+def index():
+    """Главная страница - дашборд"""
+    return render_template('dashboard.html')
+
+@app.route('/contractors')
+def contractors():
+    """Страница контрагентов"""
+    return render_template('contractors.html')
+
+@app.route('/reminders')
+def reminders():
+    """Страница напоминаний"""
+    return render_template('reminders.html')
+
+@app.route('/expenses')
+def expenses():
+    """Страница расходов"""
+    return render_template('expenses.html')
+
+@app.route('/analytics')
+def analytics():
+    """Страница аналитики"""
+    return render_template('analytics.html')
+
+@app.route('/trading-platforms')
+def trading_platforms():
+    """Страница справочника торговых площадок"""
+    return render_template('trading_platforms.html')
+
+@app.route('/static/<path:filename>')
+def static_files(filename):
+    """Служит статические файлы"""
+    return send_from_directory('static', filename)
+
+@app.route('/api/contractors')
+def api_contractors():
+    """API для получения списка контрагентов"""
+    try:
+        conn = get_db_connection()
+        
+        # Получаем всех контрагентов с информацией о торговой площадке и стране
+        contractors = conn.execute('''
+            SELECT 
+                c.id,
+                c.login,
+                c.full_name,
+                c.phone,
+                c.contractor_type,
+                c.address,
+                c.sdek,
+                c.platform_id,
+                c.avatar_url,
+                c.trading_platform_id,
+                c.country_id,
+                c.discount_enabled,
+                c.discount_amount,
+                c.discount_percent,
+                c.delivery_free,
+                c.delivery_amount,
+                c.delivery_cost,
+                tp.name as trading_platform_name,
+                tp.logo_url as trading_platform_logo,
+                tp.buyer_url_mask,
+                tp.order_url_mask,
+                co.name as country_name,
+                co.code as country_code,
+                co.flag_url as country_flag_url
+            FROM contractors c
+            LEFT JOIN trading_platforms tp ON c.trading_platform_id = tp.id
+            LEFT JOIN countries co ON c.country_id = co.id
+            ORDER BY c.id DESC
+        ''').fetchall()
+        
+        result = []
+        for contractor in contractors:
+            result.append({
+                'id': contractor['id'],
+                'login': fix_encoding(contractor['login']),
+                'full_name': fix_encoding(contractor['full_name']),
+                'phone': contractor['phone'] or '',
+                'contractor_type': contractor['contractor_type'],
+                'contractor_type_name': get_contractor_type_name(contractor['contractor_type']),
+                'address': fix_encoding(contractor['address']),
+                'sdek': contractor['sdek'] or '',
+                'platform_id': contractor['platform_id'] or '',
+                'avatar_url': contractor['avatar_url'] or '',
+                'trading_platform_id': contractor['trading_platform_id'],
+                'trading_platform_name': contractor['trading_platform_name'],
+                'trading_platform_logo': contractor['trading_platform_logo'],
+                'buyer_url_mask': contractor['buyer_url_mask'],
+                'order_url_mask': contractor['order_url_mask'],
+                'country_id': contractor['country_id'],
+                'country_name': contractor['country_name'],
+                'country_code': contractor['country_code'],
+                'country_flag_url': contractor['country_flag_url'],
+                'discount_enabled': bool(contractor['discount_enabled']),
+                'discount_amount': contractor['discount_amount'] or '0,00',
+                'discount_percent': contractor['discount_percent'] or '0',
+                'delivery_free': bool(contractor['delivery_free']),
+                'delivery_amount': contractor['delivery_amount'] or '0,00',
+                'delivery_cost': contractor['delivery_cost'] or '0,00'
+            })
+        
+        conn.close()
+        return jsonify(result)
+        
+    except Exception as e:
+        print(f"Ошибка API contractors: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/contractors/<int:contractor_id>')
+def api_contractor_detail(contractor_id):
+    """API для получения конкретного контрагента"""
+    try:
+        conn = get_db_connection()
+        
+        contractor = conn.execute('''
+            SELECT 
+                c.id,
+                c.login,
+                c.full_name,
+                c.phone,
+                c.contractor_type,
+                c.address,
+                c.sdek,
+                c.platform_id,
+                c.avatar_url,
+                c.trading_platform_id,
+                c.country_id,
+                c.discount_enabled,
+                c.discount_amount,
+                c.discount_percent,
+                c.delivery_free,
+                c.delivery_amount,
+                c.delivery_cost,
+                c.tag_inactive,
+                c.tag_foreigner,
+                c.tag_scan,
+                c.tag_postpaid,
+                c.is_personal_meeting,
+                tp.name as trading_platform_name,
+                tp.logo_url as trading_platform_logo,
+                tp.buyer_url_mask,
+                tp.order_url_mask,
+                co.name as country_name,
+                co.code as country_code,
+                co.flag_url as country_flag_url
+            FROM contractors c
+            LEFT JOIN trading_platforms tp ON c.trading_platform_id = tp.id
+            LEFT JOIN countries co ON c.country_id = co.id
+            WHERE c.id = ?
+        ''', (contractor_id,)).fetchone()
+        
+        if contractor:
+            # Безопасное получение is_personal_meeting (поле может отсутствовать в старых БД)
+            # sqlite3.Row не поддерживает .get(), используем try-except
+            is_personal_meeting_value = 0
+            try:
+                is_personal_meeting_value = contractor['is_personal_meeting'] or 0
+            except (KeyError, IndexError):
+                # Поле отсутствует - используем значение по умолчанию
+                is_personal_meeting_value = 0
+            
+            result = {
+                'id': contractor['id'],
+                'login': fix_encoding(contractor['login']),
+                'full_name': fix_encoding(contractor['full_name']),
+                'phone': contractor['phone'] or '',
+                'contractor_type': contractor['contractor_type'],
+                'contractor_type_name': get_contractor_type_name(contractor['contractor_type']),
+                'address': fix_encoding(contractor['address']),
+                'sdek': contractor['sdek'] or '',
+                'platform_id': contractor['platform_id'] or '',
+                'avatar_url': contractor['avatar_url'] or '',
+                'trading_platform_id': contractor['trading_platform_id'],
+                'trading_platform_name': contractor['trading_platform_name'],
+                'trading_platform_logo': contractor['trading_platform_logo'],
+                'buyer_url_mask': contractor['buyer_url_mask'],
+                'order_url_mask': contractor['order_url_mask'],
+                'country_id': contractor['country_id'],
+                'country_name': contractor['country_name'],
+                'country_code': contractor['country_code'],
+                'country_flag_url': contractor['country_flag_url'],
+                'discount_enabled': bool(contractor['discount_enabled']),
+                'discount_amount': contractor['discount_amount'] or '0,00',
+                'discount_percent': contractor['discount_percent'] or '0',
+                'delivery_free': bool(contractor['delivery_free']),
+                'delivery_amount': contractor['delivery_amount'] or '0,00',
+                'delivery_cost': contractor['delivery_cost'] or '0,00',
+                'tag_inactive': bool(contractor['tag_inactive']),
+                'tag_foreigner': bool(contractor['tag_foreigner']),
+                'tag_scan': bool(contractor['tag_scan']),
+                'tag_postpaid': bool(contractor['tag_postpaid']),
+                'is_personal_meeting': bool(is_personal_meeting_value)
+            }
+            conn.close()
+            return jsonify(result)
+        else:
+            conn.close()
+            return jsonify({'error': 'Контрагент не найден'}), 404
+        
+    except Exception as e:
+        print(f"Ошибка API contractor detail: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/contractors/<int:contractor_id>/orders', methods=['GET'])
+def api_contractor_orders(contractor_id):
+    """API для получения заказов конкретного контрагента"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT 
+                o.id,
+                o.item_number,
+                o.quantity,
+                o.total_amount,
+                o.created_at,
+                o.has_problem,
+                o.status,
+                o.payment_status,
+                o.problem_description
+            FROM orders o
+            WHERE o.contractor_id = ?
+            ORDER BY o.created_at DESC, o.id DESC
+        ''', (contractor_id,))
+        
+        orders = cursor.fetchall()
+        conn.close()
+        
+        result = []
+        for order in orders:
+            # Обрабатываем как Row объект или как tuple
+            if hasattr(order, 'keys'):
+                result.append({
+                    'id': order['id'],
+                    'item_number': order['item_number'] or order['id'],
+                    'quantity': order['quantity'] or 0,
+                    'total_amount': order['total_amount'] or 0,
+                    'created_at': order['created_at'] or '',
+                    'has_problem': bool(order['has_problem'] or 0),
+                    'status': fix_encoding(order['status']) if order['status'] else '',
+                    'payment_status': fix_encoding(order['payment_status']) if order['payment_status'] else '',
+                    'problem_description': fix_encoding(order['problem_description']) if 'problem_description' in order.keys() and order['problem_description'] else ''
+                })
+            else:
+                result.append({
+                    'id': order[0] if len(order) > 0 else 0,
+                    'item_number': order[1] if len(order) > 1 and order[1] else (order[0] if len(order) > 0 else 0),
+                    'quantity': order[2] if len(order) > 2 else 0,
+                    'total_amount': order[3] if len(order) > 3 else 0,
+                    'created_at': order[4] if len(order) > 4 else '',
+                    'has_problem': bool(order[5] if len(order) > 5 else 0),
+                    'status': fix_encoding(order[6]) if len(order) > 6 and order[6] else '',
+                    'payment_status': fix_encoding(order[7]) if len(order) > 7 and order[7] else '',
+                    'problem_description': fix_encoding(order[8]) if len(order) > 8 and order[8] else ''
+                })
+        
+        return jsonify(result)
+        
+    except Exception as e:
+        import traceback
+        print(f"Ошибка получения заказов контрагента: {e}")
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/contractors/<int:contractor_id>/problem-orders', methods=['GET'])
+def api_contractor_problem_orders(contractor_id):
+    """API для получения проблемных заказов контрагента"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT 
+                o.id,
+                o.item_number,
+                o.status,
+                o.payment_status,
+                o.created_at,
+                o.problem_description
+            FROM orders o
+            WHERE o.contractor_id = ? AND o.has_problem = 1
+            ORDER BY o.created_at DESC, o.id DESC
+        ''', (contractor_id,))
+        
+        orders = cursor.fetchall()
+        conn.close()
+        
+        result = []
+        for order in orders:
+            # Обрабатываем как Row объект или как tuple
+            if hasattr(order, 'keys'):
+                result.append({
+                    'id': order['id'],
+                    'item_number': order['item_number'] or '',
+                    'status': fix_encoding(order['status']) if order['status'] else '',
+                    'payment_status': fix_encoding(order['payment_status']) if order['payment_status'] else '',
+                    'created_at': order['created_at'] or '',
+                    'problem_description': fix_encoding(order['problem_description']) if order['problem_description'] else ''
+                })
+            else:
+                result.append({
+                    'id': order[0] if len(order) > 0 else 0,
+                    'item_number': order[1] if len(order) > 1 else '',
+                    'status': fix_encoding(order[2]) if len(order) > 2 and order[2] else '',
+                    'payment_status': fix_encoding(order[3]) if len(order) > 3 and order[3] else '',
+                    'created_at': order[4] if len(order) > 4 else '',
+                    'problem_description': fix_encoding(order[5]) if len(order) > 5 and order[5] else ''
+                })
+        
+        return jsonify(result)
+        
+    except Exception as e:
+        import traceback
+        print(f"Ошибка получения проблемных заказов контрагента: {e}")
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/contractors/<int:contractor_id>/supplies', methods=['GET'])
+def api_contractor_supplies(contractor_id):
+    """API для получения поставок конкретного контрагента с расчетом рентабельности"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем все поставки контрагента
+        # ВАЖНО: используем ROWID, так как в order_items.supply_id хранится ROWID поставки
+        cursor.execute('''
+            SELECT 
+                s.ROWID,
+                s.supply_number,
+                s.purchase_date,
+                s.total_coins,
+                s.total_amount
+            FROM supplies s
+            WHERE s.supplier_id = ?
+            ORDER BY s.purchase_date DESC, s.ROWID DESC
+        ''', (contractor_id,))
+        
+        supplies = cursor.fetchall()
+        
+        result = []
+        for supply in supplies:
+            supply_id = supply[0]  # Это ROWID
+            total_amount = float(supply[4]) if supply[4] else 0
+            supply_number = supply[1] or ''
+            
+            # Проверяем тип поставки (для правильного определения исключений)
+            # Используем ROWID для поиска, так как supply_id - это ROWID
+            cursor.execute('SELECT is_loan, loan_amount, is_commission, is_consignment FROM supplies WHERE ROWID = ?', (supply_id,))
+            type_row = cursor.fetchone()
+            is_loan = bool(type_row[0]) if type_row and type_row[0] else False
+            loan_amount = float(type_row[1]) if type_row and type_row[1] else 0.0
+            is_commission = bool(type_row[2]) if type_row and type_row[2] else False
+            is_consignment = bool(type_row[3]) if type_row and type_row[3] else False
+            
+            # Исключаем из расчета рентабельности:
+            # - активные займы (is_loan = 1 AND loan_amount > 0) - после погашения рассчитываем
+            # - комиссионные, под реализацию
+            # - бесплатные поставки (<= 1 рубль, Legacy, одна буква, V1, R1)
+            is_active_loan = is_loan and loan_amount > 0
+            is_free_supply = total_amount <= 1.0 or supply_number == 'Legacy' or (len(supply_number) == 1 and supply_number.isalpha() and not is_commission) or supply_number in ['V1', 'R1']
+            
+            # Инициализируем переменные по умолчанию
+            total_sales = 0.0
+            profit = 0.0
+            profitability = None
+            
+            if not is_active_loan and not is_commission and not is_consignment and not is_free_supply and total_amount > 1.0:
+                # Получаем сумму всех продаж по этой поставке из order_items
+                # Используем ROWID для связи, так как в order_items может быть ROWID поставки
+                cursor.execute('''
+                    SELECT COALESCE(SUM(oi.total_price), 0)
+                    FROM order_items oi
+                    LEFT JOIN orders o ON oi.order_id = o.id
+                    WHERE oi.supply_id = ?
+                      AND o.payment_status = 'Полностью'
+                ''', (supply_id,))
+                
+                sales_row = cursor.fetchone()
+                total_sales = float(sales_row[0]) if sales_row and sales_row[0] else 0.0
+                
+                # Рассчитываем прибыль/убыток
+                profit = total_sales - total_amount
+                
+                # Рассчитываем рентабельность в процентах
+                # Только если есть продажи или если поставка полностью распродана
+                if total_sales > 0 or total_amount > 0:
+                    profitability = (profit / total_amount) * 100 if total_amount > 0 else None
+            
+            result.append({
+                'id': supply_id,
+                'supply_number': supply[1] or '',
+                'purchase_date': supply[2] or '',
+                'total_coins': supply[3] or 0,
+                'total_amount': total_amount,
+                'total_sales': total_sales,
+                'profit': profit,
+                'profitability': round(profitability, 2) if profitability is not None else None
+            })
+        
+        conn.close()
+        return jsonify(result)
+        
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/contractors/<int:contractor_id>/commission-payments', methods=['GET'])
+def api_contractor_commission_payments(contractor_id):
+    """API для получения комиссионных выплат конкретного контрагента"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Проверяем, существует ли таблица supplier_payments
+        cursor.execute('''
+            SELECT name FROM sqlite_master 
+            WHERE type='table' AND name='supplier_payments'
+        ''')
+        
+        table_exists = cursor.fetchone()
+        
+        if not table_exists:
+            # Если таблицы нет, возвращаем пустой объект с полями payments и total_amount
+            conn.close()
+            return jsonify({
+                'payments': [],
+                'total_amount': 0
+            })
+        
+        # Получаем все выплаты по комиссиям для данного контрагента
+        cursor.execute('''
+            SELECT 
+                id,
+                supplier_id,
+                date_payment,
+                sum_payment,
+                comment,
+                related_supplies
+            FROM supplier_payments
+            WHERE supplier_id = ?
+            ORDER BY date_payment DESC, id DESC
+        ''', (contractor_id,))
+        
+        payments = cursor.fetchall()
+        
+        result = []
+        total_amount = 0.0
+        
+        for payment in payments:
+            amount = float(payment[3]) if payment[3] else 0
+            total_amount += amount
+            
+            result.append({
+                'id': payment[0],
+                'supplier_id': payment[1],
+                'date_payment': payment[2] or '',
+                'sum_payment': amount,
+                'comment': payment[4] or '',
+                'related_supplies': payment[5] or ''
+            })
+        
+        conn.close()
+        
+        # Добавляем общую сумму в ответ
+        return jsonify({
+            'payments': result,
+            'total_amount': round(total_amount, 2)
+        })
+        
+    except Exception as e:
+        # Если ошибка (например, таблица не существует или другое), возвращаем пустой список
+        return jsonify({
+            'payments': [],
+            'total_amount': 0
+        })
+
+@app.route('/api/contractors/<int:contractor_id>', methods=['PUT'])
+def api_update_contractor(contractor_id):
+    """API для обновления данных контрагента"""
+    try:
+        data = request.get_json()
+        
+        if not data:
+            return jsonify({'error': 'Нет данных для обновления'}), 400
+        
+        conn = get_db_connection()
+        
+        # Проверяем, существует ли контрагент
+        contractor = conn.execute('SELECT id FROM contractors WHERE id = ?', (contractor_id,)).fetchone()
+        if not contractor:
+            conn.close()
+            return jsonify({'error': 'Контрагент не найден'}), 404
+        
+        # Обновляем данные
+        update_fields = []
+        update_values = []
+        
+        if 'login' in data:
+            update_fields.append('login = ?')
+            update_values.append(data['login'])
+        
+        if 'full_name' in data:
+            update_fields.append('full_name = ?')
+            update_values.append(data['full_name'])
+        
+        if 'phone' in data:
+            update_fields.append('phone = ?')
+            update_values.append(data['phone'])
+        
+        if 'address' in data:
+            update_fields.append('address = ?')
+            update_values.append(data['address'])
+        
+        
+        if 'sdek' in data:
+            update_fields.append('sdek = ?')
+            update_values.append(data['sdek'])
+        
+        if 'platform_id' in data:
+            update_fields.append('platform_id = ?')
+            update_values.append(data['platform_id'])
+        
+        if 'avatar_url' in data:
+            update_fields.append('avatar_url = ?')
+            update_values.append(data['avatar_url'])
+        
+        if 'trading_platform_id' in data:
+            update_fields.append('trading_platform_id = ?')
+            update_values.append(data['trading_platform_id'])
+        
+        if 'country_id' in data:
+            update_fields.append('country_id = ?')
+            update_values.append(data['country_id'])
+        
+        if 'contractor_type' in data:
+            # Валидация: роль контрагента должна быть от 1 до 7 (битовые флаги: 1=Покупатель, 2=Поставщик, 4=Комиссионер)
+            # Возможные комбинации: 1, 2, 3(1+2), 4, 5(1+4), 6(2+4), 7(1+2+4)
+            contractor_type = data['contractor_type']
+            if not contractor_type or contractor_type == 0 or contractor_type < 1 or contractor_type > 7:
+                conn.close()
+                return jsonify({'error': 'Необходимо выбрать хотя бы одну роль контрагента (Покупатель, Поставщик или Комиссионер)'}), 400
+            update_fields.append('contractor_type = ?')
+            update_values.append(contractor_type)
+        
+        if 'discount_enabled' in data:
+            update_fields.append('discount_enabled = ?')
+            update_values.append(data['discount_enabled'])
+        
+        if 'discount_amount' in data:
+            update_fields.append('discount_amount = ?')
+            update_values.append(data['discount_amount'])
+        
+        if 'discount_percent' in data:
+            update_fields.append('discount_percent = ?')
+            update_values.append(data['discount_percent'])
+        
+        if 'delivery_free' in data:
+            update_fields.append('delivery_free = ?')
+            update_values.append(data['delivery_free'])
+        
+        if 'delivery_amount' in data:
+            update_fields.append('delivery_amount = ?')
+            update_values.append(data['delivery_amount'])
+        
+        if 'delivery_cost' in data:
+            update_fields.append('delivery_cost = ?')
+            update_values.append(data['delivery_cost'])
+        
+        # Поля меток
+        if 'tag_inactive' in data:
+            update_fields.append('tag_inactive = ?')
+            update_values.append(data['tag_inactive'])
+        
+        if 'tag_foreigner' in data:
+            update_fields.append('tag_foreigner = ?')
+            update_values.append(data['tag_foreigner'])
+        
+        if 'tag_scan' in data:
+            update_fields.append('tag_scan = ?')
+            update_values.append(data['tag_scan'])
+        
+        if 'tag_postpaid' in data:
+            update_fields.append('tag_postpaid = ?')
+            update_values.append(data['tag_postpaid'])
+        
+        if 'is_personal_meeting' in data:
+            update_fields.append('is_personal_meeting = ?')
+            update_values.append(data['is_personal_meeting'])
+        
+        if update_fields:
+            update_values.append(contractor_id)
+            query = f"UPDATE contractors SET {', '.join(update_fields)} WHERE id = ?"
+            
+            conn.execute(query, update_values)
+            conn.commit()
+            
+            print(f"Обновлен контрагент {contractor_id}: {', '.join(update_fields)}")
+        
+        conn.close()
+        return jsonify({'success': True, 'message': 'Контрагент обновлен'})
+        
+    except Exception as e:
+        print(f"Ошибка API update contractor: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/contractors/<int:contractor_id>', methods=['DELETE'])
+def api_delete_contractor(contractor_id):
+    """API для удаления контрагента"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Проверяем, существует ли контрагент
+        cursor.execute('SELECT id, login FROM contractors WHERE id = ?', (contractor_id,))
+        contractor = cursor.fetchone()
+        if not contractor:
+            conn.close()
+            return jsonify({'error': 'Контрагент не найден'}), 404
+        
+        # Проверяем, есть ли связанные заказы
+        cursor.execute('SELECT COUNT(*) FROM orders WHERE contractor_id = ?', (contractor_id,))
+        orders_count = cursor.fetchone()[0]
+        
+        # Проверяем, есть ли связанные поставки (как поставщик)
+        cursor.execute('SELECT COUNT(*) FROM supplies WHERE supplier_id = ?', (contractor_id,))
+        supplies_count = cursor.fetchone()[0]
+        
+        # Проверяем, есть ли связанные напоминания
+        cursor.execute('SELECT COUNT(*) FROM reminder_history WHERE contractor_id = ?', (contractor_id,))
+        reminders_count = cursor.fetchone()[0]
+        
+        if orders_count > 0 or supplies_count > 0:
+            conn.close()
+            return jsonify({
+                'error': f'Невозможно удалить контрагента: у него есть связанные данные (заказов: {orders_count}, поставок: {supplies_count})',
+                'orders_count': orders_count,
+                'supplies_count': supplies_count
+            }), 400
+        
+        # Удаляем связанные напоминания (если есть)
+        if reminders_count > 0:
+            cursor.execute('DELETE FROM reminder_history WHERE contractor_id = ?', (contractor_id,))
+        
+        # Удаляем контрагента
+        cursor.execute('DELETE FROM contractors WHERE id = ?', (contractor_id,))
+        conn.commit()
+        
+        contractor_login = contractor[1] if hasattr(contractor, '__getitem__') else contractor['login'] if hasattr(contractor, 'keys') else ''
+        print(f"Удален контрагент {contractor_id} ({contractor_login})")
+        
+        conn.close()
+        return jsonify({'success': True, 'message': f'Контрагент {contractor_login} успешно удален'})
+        
+    except Exception as e:
+        print(f"Ошибка API delete contractor: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/contractors', methods=['POST'])
+def api_create_contractor():
+    """API для создания нового контрагента"""
+    try:
+        data = request.get_json()
+        
+        if not data:
+            return jsonify({'error': 'Нет данных для создания'}), 400
+        
+        # Валидация обязательных полей
+        if not data.get('trading_platform_id'):
+            return jsonify({'error': 'Торговая площадка обязательна'}), 400
+        
+        if not data.get('country_id'):
+            return jsonify({'error': 'Страна обязательна'}), 400
+        
+        if not data.get('contractor_type') or data.get('contractor_type') == 0:
+            return jsonify({'error': 'Необходимо выбрать хотя бы одну роль контрагента'}), 400
+        
+        conn = get_db_connection()
+        
+        # Создаем нового контрагента
+        insert_fields = []
+        insert_values = []
+        placeholders = []
+        
+        # Обязательные поля
+        insert_fields.append('trading_platform_id')
+        insert_values.append(data['trading_platform_id'])
+        placeholders.append('?')
+        
+        insert_fields.append('country_id')
+        insert_values.append(data['country_id'])
+        placeholders.append('?')
+        
+        insert_fields.append('contractor_type')
+        insert_values.append(data['contractor_type'])
+        placeholders.append('?')
+        
+        # Опциональные поля
+        if 'login' in data:
+            insert_fields.append('login')
+            insert_values.append(data['login'])
+            placeholders.append('?')
+        
+        if 'full_name' in data:
+            insert_fields.append('full_name')
+            insert_values.append(data['full_name'])
+            placeholders.append('?')
+        
+        if 'phone' in data:
+            insert_fields.append('phone')
+            insert_values.append(data['phone'])
+            placeholders.append('?')
+        
+        if 'address' in data:
+            insert_fields.append('address')
+            insert_values.append(data['address'])
+            placeholders.append('?')
+        
+        if 'sdek' in data:
+            insert_fields.append('sdek')
+            insert_values.append(data['sdek'])
+            placeholders.append('?')
+        
+        if 'platform_id' in data:
+            insert_fields.append('platform_id')
+            insert_values.append(data['platform_id'])
+            placeholders.append('?')
+        
+        if 'avatar_url' in data:
+            insert_fields.append('avatar_url')
+            insert_values.append(data['avatar_url'])
+            placeholders.append('?')
+        
+        if 'discount_enabled' in data:
+            insert_fields.append('discount_enabled')
+            insert_values.append(data['discount_enabled'])
+            placeholders.append('?')
+        
+        if 'discount_amount' in data:
+            insert_fields.append('discount_amount')
+            insert_values.append(data['discount_amount'])
+            placeholders.append('?')
+        
+        if 'discount_percent' in data:
+            insert_fields.append('discount_percent')
+            insert_values.append(data['discount_percent'])
+            placeholders.append('?')
+        
+        if 'delivery_free' in data:
+            insert_fields.append('delivery_free')
+            insert_values.append(data['delivery_free'])
+            placeholders.append('?')
+        
+        if 'delivery_amount' in data:
+            insert_fields.append('delivery_amount')
+            insert_values.append(data['delivery_amount'])
+            placeholders.append('?')
+        
+        if 'delivery_cost' in data:
+            insert_fields.append('delivery_cost')
+            insert_values.append(data['delivery_cost'])
+            placeholders.append('?')
+        
+        # Поля меток
+        if 'tag_inactive' in data:
+            insert_fields.append('tag_inactive')
+            insert_values.append(data['tag_inactive'])
+            placeholders.append('?')
+        
+        if 'tag_foreigner' in data:
+            insert_fields.append('tag_foreigner')
+            insert_values.append(data['tag_foreigner'])
+            placeholders.append('?')
+        
+        if 'tag_scan' in data:
+            insert_fields.append('tag_scan')
+            insert_values.append(data['tag_scan'])
+            placeholders.append('?')
+        
+        if 'tag_postpaid' in data:
+            insert_fields.append('tag_postpaid')
+            insert_values.append(data['tag_postpaid'])
+            placeholders.append('?')
+        
+        if 'is_personal_meeting' in data:
+            insert_fields.append('is_personal_meeting')
+            insert_values.append(data['is_personal_meeting'])
+            placeholders.append('?')
+        
+        query = f"INSERT INTO contractors ({', '.join(insert_fields)}) VALUES ({', '.join(placeholders)})"
+        
+        cursor = conn.cursor()
+        cursor.execute(query, insert_values)
+        new_contractor_id = cursor.lastrowid
+        conn.commit()
+        
+        print(f"Создан новый контрагент {new_contractor_id}")
+        
+        conn.close()
+        return jsonify({'success': True, 'message': 'Контрагент создан', 'id': new_contractor_id})
+        
+    except Exception as e:
+        print(f"Ошибка API create contractor: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/trading-platforms')
+def api_trading_platforms():
+    """API для получения списка торговых площадок"""
+    try:
+        conn = get_db_connection()
+        
+        platforms = conn.execute('''
+            SELECT 
+                id,
+                name,
+                logo_url,
+                buyer_url_mask,
+                order_url_mask,
+                is_active
+            FROM trading_platforms
+            WHERE is_active = 1
+            ORDER BY name
+        ''').fetchall()
+        
+        result = []
+        for platform in platforms:
+            result.append({
+                'id': platform['id'],
+                'name': platform['name'],
+                'logo_url': platform['logo_url'],
+                'buyer_url_mask': platform['buyer_url_mask'],
+                'order_url_mask': platform['order_url_mask']
+            })
+        
+        conn.close()
+        return jsonify(result)
+        
+    except Exception as e:
+        print(f"Ошибка API trading platforms: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/trading-platforms', methods=['POST'])
+def api_create_trading_platform():
+    """API для создания новой торговой площадки"""
+    try:
+        data = request.get_json()
+        
+        if not data or not data.get('name'):
+            return jsonify({'error': 'Название площадки обязательно'}), 400
+        
+        conn = get_db_connection()
+        
+        # Создаем новую площадку
+        cursor = conn.execute('''
+            INSERT INTO trading_platforms (name, logo_url, buyer_url_mask, order_url_mask, is_active)
+            VALUES (?, ?, ?, ?, 1)
+        ''', (
+            data['name'],
+            data.get('logo_url', ''),
+            data.get('buyer_url_mask', ''),
+            data.get('order_url_mask', '')
+        ))
+        
+        platform_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        
+        print(f"Создана новая торговая площадка: {data['name']} (ID: {platform_id})")
+        return jsonify({'success': True, 'id': platform_id, 'message': 'Торговая площадка создана'})
+        
+    except Exception as e:
+        print(f"Ошибка API create trading platform: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/trading-platforms/<int:platform_id>', methods=['PUT'])
+def api_update_trading_platform(platform_id):
+    """API для обновления торговой площадки"""
+    try:
+        data = request.get_json()
+        
+        if not data:
+            return jsonify({'error': 'Нет данных для обновления'}), 400
+        
+        conn = get_db_connection()
+        
+        # Проверяем, существует ли площадка
+        platform = conn.execute('SELECT id FROM trading_platforms WHERE id = ?', (platform_id,)).fetchone()
+        if not platform:
+            conn.close()
+            return jsonify({'error': 'Торговая площадка не найдена'}), 404
+        
+        # Обновляем данные
+        update_fields = []
+        update_values = []
+        
+        if 'name' in data:
+            update_fields.append('name = ?')
+            update_values.append(data['name'])
+        
+        if 'logo_url' in data:
+            update_fields.append('logo_url = ?')
+            update_values.append(data['logo_url'])
+        
+        if 'buyer_page_mask' in data:
+            update_fields.append('buyer_page_mask = ?')
+            update_values.append(data['buyer_page_mask'])
+        
+        if 'order_page_mask' in data:
+            update_fields.append('order_page_mask = ?')
+            update_values.append(data['order_page_mask'])
+        
+        if update_fields:
+            update_values.append(platform_id)
+            query = f"UPDATE trading_platforms SET {', '.join(update_fields)} WHERE id = ?"
+            
+            conn.execute(query, update_values)
+            conn.commit()
+            
+            print(f"Обновлена торговая площадка {platform_id}: {', '.join(update_fields)}")
+        
+        conn.close()
+        return jsonify({'success': True, 'message': 'Торговая площадка обновлена'})
+        
+    except Exception as e:
+        print(f"Ошибка API update trading platform: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/trading-platforms/<int:platform_id>', methods=['DELETE'])
+def api_delete_trading_platform(platform_id):
+    """API для удаления торговой площадки"""
+    try:
+        conn = get_db_connection()
+        
+        # Проверяем, существует ли площадка
+        platform = conn.execute('SELECT name FROM trading_platforms WHERE id = ?', (platform_id,)).fetchone()
+        if not platform:
+            conn.close()
+            return jsonify({'error': 'Торговая площадка не найдена'}), 404
+        
+        # Помечаем как неактивную вместо удаления
+        conn.execute('UPDATE trading_platforms SET is_active = 0 WHERE id = ?', (platform_id,))
+        conn.commit()
+        conn.close()
+        
+        print(f"Удалена торговая площадка: {platform['name']} (ID: {platform_id})")
+        return jsonify({'success': True, 'message': 'Торговая площадка удалена'})
+        
+    except Exception as e:
+        print(f"Ошибка API delete trading platform: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/countries')
+def api_countries():
+    """API для получения списка дружественных стран"""
+    try:
+        conn = get_db_connection()
+        
+        # Получаем только дружественные страны
+        countries = conn.execute('''
+            SELECT id, name, code, flag_url 
+            FROM countries 
+            WHERE is_friendly = 1 
+            ORDER BY name
+        ''').fetchall()
+        
+        conn.close()
+        
+        countries_list = []
+        for country in countries:
+            countries_list.append({
+                'id': country['id'],
+                'name': country['name'],
+                'code': country['code'],
+                'flag_url': country['flag_url']
+            })
+        
+        return jsonify(countries_list)
+        
+    except Exception as e:
+        print(f"Ошибка API countries: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/all-countries')
+def api_all_countries():
+    """API для получения всех стран"""
+    try:
+        conn = get_db_connection()
+        
+        countries = conn.execute('''
+            SELECT id, name, code, flag_url, is_friendly 
+            FROM countries 
+            ORDER BY name
+        ''').fetchall()
+        
+        conn.close()
+        
+        countries_list = []
+        for country in countries:
+            countries_list.append({
+                'id': country['id'],
+                'name': country['name'],
+                'code': country['code'],
+                'flag_url': country['flag_url'],
+                'is_friendly': country['is_friendly']
+            })
+        
+        return jsonify(countries_list)
+        
+    except Exception as e:
+        print(f"Ошибка API all countries: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/countries', methods=['POST'])
+def api_create_country():
+    """API для создания новой страны"""
+    try:
+        data = request.get_json()
+        
+        if not data:
+            return jsonify({'error': 'Нет данных для создания'}), 400
+        
+        conn = get_db_connection()
+        
+        conn.execute('''
+            INSERT INTO countries (name, code, flag_url, is_friendly)
+            VALUES (?, ?, ?, ?)
+        ''', (
+            data.get('name', ''),
+            data.get('code', ''),
+            data.get('flag_url', ''),
+            data.get('is_friendly', 0)
+        ))
+        
+        conn.commit()
+        country_id = conn.lastrowid
+        conn.close()
+        
+        print(f"Создана новая страна: {data.get('name')} (ID: {country_id})")
+        return jsonify({'success': True, 'id': country_id, 'message': 'Страна создана'})
+        
+    except Exception as e:
+        print(f"Ошибка API create country: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/countries/<int:country_id>', methods=['PUT'])
+def api_update_country(country_id):
+    """API для обновления страны"""
+    try:
+        data = request.get_json()
+        
+        if not data:
+            return jsonify({'error': 'Нет данных для обновления'}), 400
+        
+        conn = get_db_connection()
+        
+        # Проверяем, существует ли страна
+        country = conn.execute('SELECT id FROM countries WHERE id = ?', (country_id,)).fetchone()
+        if not country:
+            conn.close()
+            return jsonify({'error': 'Страна не найдена'}), 404
+        
+        # Обновляем данные
+        update_fields = []
+        update_values = []
+        
+        if 'name' in data:
+            update_fields.append('name = ?')
+            update_values.append(data['name'])
+        
+        if 'code' in data:
+            update_fields.append('code = ?')
+            update_values.append(data['code'])
+        
+        if 'flag_url' in data:
+            update_fields.append('flag_url = ?')
+            update_values.append(data['flag_url'])
+        
+        if 'is_friendly' in data:
+            update_fields.append('is_friendly = ?')
+            update_values.append(data['is_friendly'])
+        
+        if update_fields:
+            update_values.append(country_id)
+            query = f"UPDATE countries SET {', '.join(update_fields)} WHERE id = ?"
+            
+            conn.execute(query, update_values)
+            conn.commit()
+        
+        conn.close()
+        
+        print(f"Обновлена страна: {data.get('name')} (ID: {country_id})")
+        return jsonify({'success': True, 'message': 'Страна обновлена'})
+        
+    except Exception as e:
+        print(f"Ошибка API update country: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/countries/<int:country_id>', methods=['DELETE'])
+def api_delete_country(country_id):
+    """API для удаления страны"""
+    try:
+        conn = get_db_connection()
+        
+        # Проверяем, существует ли страна
+        country = conn.execute('SELECT name FROM countries WHERE id = ?', (country_id,)).fetchone()
+        if not country:
+            conn.close()
+            return jsonify({'error': 'Страна не найдена'}), 404
+        
+        # Удаляем страну
+        conn.execute('DELETE FROM countries WHERE id = ?', (country_id,))
+        conn.commit()
+        conn.close()
+        
+        print(f"Удалена страна: {country['name']} (ID: {country_id})")
+        return jsonify({'success': True, 'message': 'Страна удалена'})
+        
+    except Exception as e:
+        print(f"Ошибка API delete country: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/countries')
+def countries():
+    """Страница справочника стран"""
+    return render_template('countries.html')
+
+@app.route('/supplies')
+def supplies():
+    """Страница поставок"""
+    return render_template('supplies.html')
+
+@app.route('/dashboard')
+def dashboard():
+    """Страница дашборда"""
+    return render_template('dashboard.html')
+
+# ==================== API ENDPOINTS ДЛЯ ДАШБОРДА ====================
+
+@app.route('/api/orders', methods=['GET'])
+def api_orders():
+    """Получить список всех заказов"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Проверяем наличие колонки is_statistical и добавляем, если её нет
+        cursor.execute('PRAGMA table_info(orders)')
+        columns_info = cursor.fetchall()
+        column_names = [col[1] for col in columns_info] if columns_info else []
+        
+        if 'is_statistical' not in column_names:
+            try:
+                cursor.execute('ALTER TABLE orders ADD COLUMN is_statistical INTEGER DEFAULT 0')
+                conn.commit()
+                print("DEBUG: Добавлена колонка is_statistical в orders")
+                
+                # Устанавливаем is_statistical = 1 для заказа 36857
+                cursor.execute('UPDATE orders SET is_statistical = 1 WHERE id = 36857 OR ucoin_order_id = ?', ('55555555',))
+                conn.commit()
+                print("DEBUG: Установлен is_statistical = 1 для заказа 36857")
+            except Exception as e:
+                print(f"DEBUG: Ошибка при добавлении is_statistical: {e}")
+        
+        # Оптимизированный запрос: используем LEFT JOIN вместо EXISTS подзапроса для каждого заказа
+        # Исключаем статистические записи из списка заказов
+        # Вычисляем calculated_coin_value из суммы order_items, если coin_value пустой
+        cursor.execute('''
+            SELECT 
+                o.id,
+                o.contractor_id,
+                c.login as contractor_name,
+                c.avatar_url as contractor_avatar,
+                o.item_number,
+                o.quantity,
+                o.discount,
+                o.coin_value,
+                COALESCE(
+                    NULLIF(o.coin_value, 0),
+                    (SELECT COALESCE(SUM(total_price), 0) FROM order_items WHERE order_id = o.id)
+                ) as calculated_coin_value,
+                o.delivery_cost,
+                o.deadline,
+                o.status,
+                o.payment_status,
+                o.owed_amount,
+                o.payment_date,
+                o.storage_period,
+                o.created_at,
+                o.tracking_number,
+                o.delivery_address,
+                o.notes,
+                o.total_amount,
+                o.ucoin_order_id,
+                o.is_completed,
+                o.has_problem,
+                o.problem_description,
+                o.linked_order_id,
+                CASE WHEN s000.order_id IS NOT NULL THEN 1 ELSE 0 END as has_supply_000
+            FROM orders o
+            LEFT JOIN contractors c ON o.contractor_id = c.id
+            LEFT JOIN (
+                SELECT DISTINCT oi.order_id
+                FROM order_items oi 
+                INNER JOIN supplies s ON oi.supply_id = s.ROWID 
+                WHERE s.supply_number = '000' OR s.supply_number LIKE '000%'
+            ) s000 ON o.id = s000.order_id
+            WHERE (o.is_statistical = 0 OR o.is_statistical IS NULL)
+            ORDER BY 
+                CASE WHEN o.status = 'OLDORDER' THEN 0 ELSE 1 END,
+                o.status ASC,
+                c.login ASC,
+                o.item_number ASC
+        ''')
+        
+        orders = cursor.fetchall()
+        conn.close()
+        
+        result = []
+        for order in orders:
+            # Используем calculated_coin_value, если coin_value пустой или 0
+            coin_value = float(order['calculated_coin_value']) if order['calculated_coin_value'] else (float(order['coin_value']) if order['coin_value'] else 0.0)
+            
+            result.append({
+                'id': order['id'],
+                'contractor_id': order['contractor_id'],
+                'contractor_name': fix_encoding(order['contractor_name']) if order['contractor_name'] else '',
+                'contractor_avatar': order['contractor_avatar'] or '',
+                'item_number': order['item_number'] or '',
+                'quantity': int(order['quantity']) if order['quantity'] else 0,
+                'discount': order['discount'] or '',
+                'coin_value': coin_value,
+                'delivery_cost': float(order['delivery_cost']) if order['delivery_cost'] else 0.0,
+                'deadline': order['deadline'] or '',
+                'status': fix_encoding(order['status']) if order['status'] else '',
+                'payment_status': fix_encoding(order['payment_status']) if order['payment_status'] else '',
+                'owed_amount': order['owed_amount'] or 0,
+                'payment_date': order['payment_date'] or '',
+                'storage_period': order['storage_period'] or '',
+                'created_at': order['created_at'],
+                'tracking_number': order['tracking_number'] or '',
+                'delivery_address': fix_encoding(order['delivery_address']) if order['delivery_address'] else '',
+                'notes': fix_encoding(order['notes']) if order['notes'] else '',
+                'ucoin_order_id': order['ucoin_order_id'] or '',
+                'is_completed': bool(order['is_completed'] or 0),
+                'has_problem': bool(order['has_problem'] or 0),
+                'problem_description': fix_encoding(order['problem_description']) if order['problem_description'] else '',
+                'has_supply_000': bool(order['has_supply_000'] or 0),
+                'total_amount': float(order['total_amount']) if order['total_amount'] else 0.0,
+                'linked_order_id': order['linked_order_id'] if order['linked_order_id'] else None
+            })
+        
+        return jsonify(result)
+        
+    except Exception as e:
+        import traceback
+        print(f"Ошибка API orders: {e}")
+        print(traceback.format_exc())
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>', methods=['GET'])
+def api_order_detail(order_id):
+    """Получить заказ по ID"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT o.*, 
+                   c.id as contractor_id,
+                   c.login as contractor_name,
+                   c.full_name as contractor_full_name,
+                   c.avatar_url as contractor_avatar,
+                   c.is_personal_meeting as contractor_is_personal_meeting,
+                   tp.logo_url as trading_platform_logo
+            FROM orders o
+            LEFT JOIN contractors c ON o.contractor_id = c.id
+            LEFT JOIN trading_platforms tp ON c.trading_platform_id = tp.id
+            WHERE o.id = ?
+        ''', (order_id,))
+        
+        row = cursor.fetchone()
+        if row:
+            # Безопасное преобразование Row в dict
+            if hasattr(row, 'keys'):
+                order = {key: row[key] for key in row.keys()}
+            else:
+                order = dict(row)
+            # Убедимся, что contractor_id присутствует
+            if order.get('contractor_id') is None:
+                # Если JOIN не сработал, попробуем получить contractor_id напрямую
+                cursor.execute('SELECT contractor_id FROM orders WHERE id = ?', (order_id,))
+                direct_row = cursor.fetchone()
+                if direct_row:
+                    # Безопасное извлечение значения из Row объекта
+                    if hasattr(direct_row, 'keys'):
+                        order['contractor_id'] = direct_row['contractor_id']
+                    elif isinstance(direct_row, (list, tuple)) and len(direct_row) > 0:
+                        order['contractor_id'] = direct_row[0]
+                    else:
+                        order['contractor_id'] = dict(direct_row).get('contractor_id')
+            
+            # Рассчитываем стоимость монет из суммы всех позиций заказа
+            cursor.execute('''
+                SELECT COALESCE(SUM(total_price), 0) as total_price_sum
+                FROM order_items
+                WHERE order_id = ?
+            ''', (order_id,))
+            items_sum = cursor.fetchone()
+            calculated_coin_value = 0.0
+            if items_sum:
+                # Получаем значение из результата (может быть Row, dict или tuple)
+                try:
+                    # Если это Row объект (sqlite3.Row)
+                    if hasattr(items_sum, 'keys'):
+                        # Пробуем получить по имени колонки
+                        calculated_coin_value = float(items_sum['total_price_sum'] if items_sum['total_price_sum'] is not None else 0)
+                    # Если это dict
+                    elif isinstance(items_sum, dict):
+                        calculated_coin_value = float(items_sum.get('total_price_sum', 0) or 0)
+                    # Если это tuple или list
+                    elif isinstance(items_sum, (list, tuple)) and len(items_sum) > 0:
+                        calculated_coin_value = float(items_sum[0] if items_sum[0] is not None else 0)
+                    else:
+                        # Последняя попытка - обращение по индексу
+                        calculated_coin_value = float(items_sum[0] if len(items_sum) > 0 and items_sum[0] is not None else 0)
+                    
+                    print(f"DEBUG: calculated_coin_value для заказа {order_id}: {calculated_coin_value}")
+                except Exception as e:
+                    print(f"Ошибка при получении calculated_coin_value: {e}")
+                    print(f"  items_sum тип: {type(items_sum)}, значение: {items_sum}")
+                    import traceback
+                    print(traceback.format_exc())
+                    calculated_coin_value = 0.0
+            
+            # Всегда используем рассчитанное значение, если оно больше 0, или берем из базы
+            if calculated_coin_value > 0:
+                order['coin_value'] = calculated_coin_value
+            elif not order.get('coin_value') or order.get('coin_value') == 0:
+                order['coin_value'] = calculated_coin_value if calculated_coin_value > 0 else 0
+            
+            # Рассчитываем итоговую сумму (стоимость монет + доставка, с учетом скидки если есть)
+            coin_value = float(order.get('coin_value') or 0)
+            delivery_cost = float(order.get('delivery_cost') or 0)
+            discount = order.get('discount') or ''
+            
+            # Если есть скидка, применяем её
+            discounted_coin_value = coin_value
+            if discount and discount.strip():
+                try:
+                    discount_percent = float(discount.replace('%', '').strip())
+                    discounted_coin_value = coin_value * (1 - discount_percent / 100)
+                except:
+                    pass
+            
+            calculated_total = discounted_coin_value + delivery_cost
+            
+            # Всегда используем рассчитанное значение, если оно больше 0, или берем из базы
+            if calculated_total > 0:
+                order['total_amount'] = calculated_total
+            elif not order.get('total_amount'):
+                order['total_amount'] = coin_value + delivery_cost
+            
+            # Убеждаемся, что has_problem возвращается как boolean
+            if 'has_problem' in order:
+                order['has_problem'] = bool(order['has_problem'] or 0)
+            
+            # Получаем данные о зарезервированных монетах (элементы без supply_id или с supply_number = '000')
+            cursor.execute('''
+                SELECT 
+                    oi.quantity, oi.total_price
+                FROM order_items oi
+                LEFT JOIN supplies s ON oi.supply_id = s.ROWID
+                WHERE oi.order_id = ? 
+                  AND (oi.supply_id IS NULL OR s.supply_number = '000' OR s.supply_number IS NULL)
+                LIMIT 1
+            ''', (order_id,))
+            
+            reserved_row = cursor.fetchone()
+            if reserved_row:
+                if hasattr(reserved_row, 'keys'):
+                    order['reserved_item'] = {
+                        'quantity': reserved_row['quantity'] or 0,
+                        'total_price': float(reserved_row['total_price']) if reserved_row['total_price'] else 0.0
+                    }
+                else:
+                    order['reserved_item'] = {
+                        'quantity': reserved_row[0] or 0,
+                        'total_price': float(reserved_row[1]) if reserved_row[1] else 0.0
+                    }
+            else:
+                order['reserved_item'] = None
+            
+            conn.close()
+            return jsonify(order)
+        else:
+            conn.close()
+            return jsonify({'error': 'Заказ не найден'}), 404
+            
+    except Exception as e:
+        import traceback
+        print(f"Ошибка API order detail: {e}")
+        print(traceback.format_exc())
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/dashboard/loans', methods=['GET'])
+def api_dashboard_loans():
+    """Статистика по займам"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Убеждаемся что таблица loan_payments существует
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS loan_payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                supply_id INTEGER NOT NULL,
+                payment_amount REAL NOT NULL,
+                payment_date TEXT DEFAULT CURRENT_TIMESTAMP,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (supply_id) REFERENCES supplies(ROWID)
+            )
+        ''')
+        
+        # Сумма к погашению: сумма продаж из поставок с займами минус уже погашенные суммы
+        # Учитываем ТОЛЬКО полностью оплаченные заказы (payment_status = 'Полностью')
+        # ВАЖНО: Используем подзапросы для правильного подсчета сумм, чтобы избежать дублирования из-за JOIN'ов
+        # Логика должна соответствовать api_loans_detail
+        cursor.execute('''
+            SELECT 
+                s.ROWID,
+                s.loan_amount,
+                COALESCE((
+                    SELECT SUM(oi.total_price)
+                    FROM order_items oi
+                    LEFT JOIN orders o ON oi.order_id = o.id
+                    WHERE oi.supply_id = s.ROWID 
+                      AND o.payment_status = 'Полностью'
+                ), 0) as sold_amount,
+                COALESCE((
+                    SELECT SUM(lp.payment_amount)
+                    FROM loan_payments lp
+                    WHERE lp.supply_id = s.ROWID
+                ), 0) as paid_amount
+            FROM supplies s
+            WHERE s.is_loan = 1 AND s.loan_amount > 0
+        ''')
+        
+        loans = cursor.fetchall()
+        
+        active_count = 0
+        total_amount = 0.0
+        total_paid = 0.0  # Общая сумма уже погашенных займов
+        
+        for loan in loans:
+            supply_id = loan[0]
+            loan_amount = float(loan[1]) if loan[1] else 0.0
+            sold_amount = float(loan[2]) if loan[2] else 0.0  # Сумма продаж из оплаченных заказов по этой поставке
+            paid_amount = float(loan[3]) if loan[3] else 0.0  # Уже погашенное
+            
+            # Остаток по займу (полная сумма займа минус погашенное)
+            remaining_loan = max(0.0, loan_amount - paid_amount)
+            
+            # Сумма к погашению (сумма продаж минус погашенное)
+            # ВАЖНО: Погашение происходит ТОЛЬКО от продаж. Если продаж нет - погашать нечего
+            # Если продаж еще нет (sold_amount = 0), то сумма к погашению = 0
+            # Логика должна соответствовать api_loans_detail
+            to_pay = max(0.0, sold_amount - paid_amount)
+            
+            # Суммируем все погашенные суммы
+            total_paid += paid_amount
+            
+            # Считаем активным займ, если есть что погашать (to_pay > 0)
+            # Это соответствует логике в модальном окне
+            if to_pay > 0:
+                active_count += 1
+                # Общая сумма к погашению (верхняя строка) - все поставки с займами
+                total_amount += to_pay
+        
+        conn.close()
+        
+        return jsonify({
+            'active_count': active_count,
+            'total_amount': total_amount,
+            'transferred_amount': total_paid,  # Переименовано: теперь это сумма уже погашенных займов
+            'pending_amount': 0.0  # Больше не используется, оставляем для совместимости
+        })
+    except Exception as e:
+        print(f"Ошибка в api_dashboard_loans: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/loans/detail', methods=['GET'])
+def api_loans_detail():
+    """Детальная информация по всем займам для модального окна"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Убеждаемся что таблица loan_payments существует
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS loan_payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                supply_id INTEGER NOT NULL,
+                payment_amount REAL NOT NULL,
+                payment_date TEXT DEFAULT CURRENT_TIMESTAMP,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (supply_id) REFERENCES supplies(ROWID)
+            )
+        ''')
+        
+        # Получаем детальную информацию по каждой поставке с займом
+        # Учитываем ТОЛЬКО полностью оплаченные заказы (как в api_dashboard_loans)
+        cursor.execute('''
+            SELECT 
+                s.ROWID as supply_id,
+                s.supply_number,
+                s.loan_amount,
+                s.purchase_date,
+                COALESCE(SUM(CASE WHEN o.payment_status = 'Полностью' THEN oi.total_price ELSE 0 END), 0) as sold_amount,
+                COALESCE(SUM(lp.payment_amount), 0) as paid_amount
+            FROM supplies s
+            LEFT JOIN order_items oi ON s.ROWID = oi.supply_id
+            LEFT JOIN orders o ON oi.order_id = o.id
+            LEFT JOIN loan_payments lp ON s.ROWID = lp.supply_id
+            WHERE s.is_loan = 1 AND s.loan_amount > 0
+            GROUP BY s.ROWID, s.supply_number, s.loan_amount, s.purchase_date
+            ORDER BY s.purchase_date ASC, s.ROWID ASC
+        ''')
+        
+        loans = cursor.fetchall()
+        
+        result = []
+        total_sold = 0.0
+        total_remaining_loan = 0.0
+        total_to_pay = 0.0
+        
+        for loan in loans:
+            supply_id = loan[0]
+            supply_number = loan[1] or f'ROWID {supply_id}'
+            loan_amount = float(loan[2]) if loan[2] else 0.0
+            purchase_date = loan[3] or ''
+            sold_amount = float(loan[4]) if loan[4] else 0.0
+            paid_amount = float(loan[5]) if loan[5] else 0.0
+            
+            # Остаток по займу (полная сумма займа минус погашенное)
+            remaining_loan = max(0.0, loan_amount - paid_amount)
+            
+            # Сумма к погашению (сумма продаж минус погашенное)
+            to_pay = max(0.0, sold_amount - paid_amount)
+            
+            if to_pay > 0:  # Только если есть что погашать
+                result.append({
+                    'supply_id': supply_id,
+                    'supply_number': supply_number,
+                    'loan_amount': loan_amount,
+                    'purchase_date': purchase_date,
+                    'sold_amount': sold_amount,
+                    'paid_amount': paid_amount,
+                    'remaining_loan': remaining_loan,
+                    'to_pay': to_pay
+                })
+                
+                total_sold += sold_amount
+                total_remaining_loan += remaining_loan
+                total_to_pay += to_pay
+        
+        conn.close()
+        
+        return jsonify({
+            'loans': result,
+            'summary': {
+                'total_sold': total_sold,
+                'total_remaining_loan': total_remaining_loan,
+                'total_to_pay': total_to_pay
+            }
+        })
+    except Exception as e:
+        print(f"Ошибка в api_loans_detail: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/loans/repay', methods=['POST'])
+def api_repay_loans():
+    """Погашение займов - распределение суммы от старого к новому"""
+    try:
+        data = request.get_json()
+        payment_amount = float(data.get('payment_amount', 0))
+        
+        if payment_amount <= 0:
+            return jsonify({'error': 'Сумма должна быть больше нуля'}), 400
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Проверяем существует ли таблица loan_payments, если нет - создаем
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS loan_payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                supply_id INTEGER NOT NULL,
+                payment_amount REAL NOT NULL,
+                payment_date TEXT DEFAULT CURRENT_TIMESTAMP,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (supply_id) REFERENCES supplies(ROWID)
+            )
+        ''')
+        
+        # Получаем все активные займы, отсортированные по дате создания поставки (старые → новые)
+        cursor.execute('''
+            SELECT ROWID, loan_amount, created_at
+            FROM supplies
+            WHERE is_loan = 1 AND loan_amount > 0
+            ORDER BY created_at ASC, ROWID ASC
+        ''')
+        
+        loans = cursor.fetchall()
+        
+        if not loans:
+            conn.close()
+            return jsonify({'error': 'Нет активных займов для погашения'}), 400
+        
+        remaining_payment = payment_amount
+        payments_made = []
+        
+        # Распределяем сумму от старого к новому займу
+        for loan in loans:
+            supply_id = loan[0]
+            loan_amount = float(loan[1]) if loan[1] else 0.0
+            
+            # Рассчитываем сколько уже погашено (из loan_payments)
+            cursor.execute('''
+                SELECT COALESCE(SUM(payment_amount), 0)
+                FROM loan_payments
+                WHERE supply_id = ?
+            ''', (supply_id,))
+            
+            paid_result = cursor.fetchone()
+            already_paid = float(paid_result[0]) if paid_result and paid_result[0] else 0.0
+            remaining_loan = loan_amount - already_paid
+            
+            if remaining_loan <= 0:
+                continue  # Этот займ уже полностью погашен
+            
+            # Определяем сколько погашаем для этого займа
+            payment_for_this_loan = min(remaining_payment, remaining_loan)
+            
+            if payment_for_this_loan > 0:
+                # Записываем погашение в историю
+                cursor.execute('''
+                    INSERT INTO loan_payments (supply_id, payment_amount, payment_date)
+                    VALUES (?, ?, CURRENT_TIMESTAMP)
+                ''', (supply_id, payment_for_this_loan))
+                
+                payments_made.append({
+                    'supply_id': supply_id,
+                    'loan_amount': loan_amount,
+                    'already_paid': already_paid,
+                    'payment': payment_for_this_loan,
+                    'remaining_after': remaining_loan - payment_for_this_loan
+                })
+                
+                remaining_payment -= payment_for_this_loan
+                
+                # Проверяем, полностью ли погашен займ
+                if payment_for_this_loan >= remaining_loan:
+                    # Займ полностью погашен - снимаем флаг is_loan
+                    cursor.execute('''
+                        UPDATE supplies SET is_loan = 0
+                        WHERE ROWID = ?
+                    ''', (supply_id,))
+                    
+                    # Удаляем историю погашений для этого займа (как просил пользователь)
+                    cursor.execute('''
+                        DELETE FROM loan_payments WHERE supply_id = ?
+                    ''', (supply_id,))
+            
+            if remaining_payment <= 0:
+                break  # Вся сумма распределена
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({
+            'success': True,
+            'total_payment': payment_amount,
+            'distributed': payment_amount - remaining_payment,
+            'remaining': remaining_payment,
+            'payments_made': payments_made,
+            'loans_closed': len([p for p in payments_made if p['remaining_after'] <= 0])
+        })
+        
+    except Exception as e:
+        print(f"Ошибка API repay loans: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/dashboard/commissions', methods=['GET'])
+def api_dashboard_commissions():
+    """Статистика по комиссиям"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # 1. Считаем общую выручку (сумма total_price) и сумму к выплате комиссионерам
+        # Для каждой поставки: выручка * (100 - commission_percent) / 100 = сумма к выплате
+        # Учитываем только оплаченные заказы (как в api_commissions_detail)
+        cursor.execute('''
+            SELECT 
+                COALESCE(SUM(oi.total_price), 0) as total_revenue,
+                COALESCE(SUM(oi.total_price * (100.0 - COALESCE(s.commission_percent, 0)) / 100.0), 0) as total_to_pay_commissioners
+            FROM order_items oi
+            INNER JOIN supplies s ON oi.supply_id = s.ROWID
+            INNER JOIN orders o ON oi.order_id = o.id
+            WHERE s.is_commission = 1 AND s.commission_percent > 0 AND o.payment_status = 'Полностью'
+        ''')
+        
+        revenue_result = cursor.fetchone()
+        total_revenue = float(revenue_result[0]) if revenue_result and revenue_result[0] else 0.0
+        total_to_pay_commissioners = float(revenue_result[1]) if revenue_result and len(revenue_result) > 1 and revenue_result[1] else 0.0
+        
+        print(f"DEBUG api_dashboard_commissions: total_revenue={total_revenue:,.2f}, total_to_pay_commissioners={total_to_pay_commissioners:,.2f}")
+        
+        # 2. Считаем сумму выплат из supplier_payments для комиссионеров
+        # Получаем список всех комиссионеров (supplier_id для комиссионных поставок)
+        cursor.execute('''
+            SELECT DISTINCT supplier_id
+            FROM supplies
+            WHERE is_commission = 1
+        ''')
+        commission_supplier_ids = [row[0] for row in cursor.fetchall() if row[0]]
+        
+        # Проверяем существование таблицы supplier_payments
+        cursor.execute('''
+            SELECT name FROM sqlite_master 
+            WHERE type='table' AND name='supplier_payments'
+        ''')
+        table_exists = cursor.fetchone()
+        
+        if table_exists and commission_supplier_ids:
+            # Считаем выплаты для всех комиссионеров (как в модальном окне)
+            placeholders = ','.join(['?'] * len(commission_supplier_ids))
+            total_paid_query = '''
+                SELECT 
+                    COALESCE(SUM(sum_payment), 0) as total_paid
+                FROM supplier_payments
+                WHERE supplier_id IN (''' + placeholders + ''')
+            '''
+            cursor.execute(total_paid_query, commission_supplier_ids)
+            total_paid_result = cursor.fetchone()
+            total_paid = float(total_paid_result[0]) if total_paid_result and total_paid_result[0] else 0.0
+        else:
+            total_paid = 0.0
+        
+        # 3. К выплате = сумма к выплате комиссионерам минус выплаченное
+        # НЕ обнуляем отрицательные значения - это важная информация о переплате
+        total_amount = total_to_pay_commissioners - total_paid
+        # Если переплата, показываем 0, но логируем для отладки
+        if total_amount < 0:
+            print(f"DEBUG api_dashboard_commissions: ПЕРЕПЛАТА! К выплате={total_to_pay_commissioners:,.2f}, Выплачено={total_paid:,.2f}, Разница={total_amount:,.2f}")
+            total_amount = 0.0
+        
+        # 4. Считаем активные комиссионные поставки
+        cursor.execute('''
+            SELECT COUNT(*) as active_count
+            FROM supplies
+            WHERE is_commission = 1
+        ''')
+        active_count_result = cursor.fetchone()
+        active_count = active_count_result[0] if active_count_result else 0
+        
+        # 5. Средний процент комиссии
+        cursor.execute('''
+            SELECT COALESCE(AVG(commission_percent), 0) as avg_percentage
+            FROM supplies
+            WHERE is_commission = 1 AND commission_percent IS NOT NULL AND commission_percent > 0
+        ''')
+        avg_percent_result = cursor.fetchone()
+        avg_percent = round(float(avg_percent_result[0]) if avg_percent_result and avg_percent_result[0] else 0.0, 1)
+        
+        # 6. Выплачено сегодня
+        if table_exists and commission_supplier_ids:
+            # Считаем выплаты за сегодня для всех комиссионеров (как в модальном окне)
+            placeholders = ','.join(['?'] * len(commission_supplier_ids))
+            paid_today_query = '''
+                SELECT 
+                    COALESCE(SUM(sum_payment), 0) as paid_today
+                FROM supplier_payments
+                WHERE supplier_id IN (''' + placeholders + ''')
+                AND DATE(date_payment) = DATE('now')
+            '''
+            cursor.execute(paid_today_query, commission_supplier_ids)
+            paid_today_result = cursor.fetchone()
+            paid_today = float(paid_today_result[0]) if paid_today_result and paid_today_result[0] else 0.0
+        else:
+            paid_today = 0.0
+        
+        conn.close()
+        
+        return jsonify({
+            'active_count': active_count,
+            'total_amount': total_amount,
+            'avg_percentage': avg_percent,
+            'paid_today': paid_today
+        })
+    except Exception as e:
+        print(f"Ошибка в api_dashboard_commissions: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/commissions/pay', methods=['POST'])
+def api_commissions_pay():
+    """Выплата комиссий - распределение суммы по поставкам конкретного комиссионера, начиная с самой старой"""
+    try:
+        data = request.get_json()
+        payment_amount = float(data.get('payment_amount', 0))
+        contractor_id = data.get('contractor_id')
+        
+        if payment_amount <= 0:
+            return jsonify({'error': 'Сумма должна быть больше нуля'}), 400
+        
+        if not contractor_id:
+            return jsonify({'error': 'Не указан комиссионер для выплаты'}), 400
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Проверяем существует ли таблица supplier_payments, если нет - создаем
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS supplier_payments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                supplier_id INTEGER NOT NULL,
+                date_payment TEXT DEFAULT CURRENT_TIMESTAMP,
+                sum_payment REAL NOT NULL,
+                comment TEXT,
+                related_supplies TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (supplier_id) REFERENCES contractors(ROWID)
+            )
+        ''')
+        
+        # Получаем все комиссионные поставки конкретного комиссионера, отсортированные по дате покупки (старые → новые)
+        # Для каждой поставки считаем сумму к выплате и уже выплаченное
+        # Учитываем только оплаченные заказы
+        cursor.execute('''
+            SELECT 
+                s.ROWID as supply_id,
+                s.supplier_id,
+                s.purchase_date,
+                s.supply_number,
+                s.commission_percent,
+                COALESCE(SUM(oi.total_price * (100.0 - COALESCE(s.commission_percent, 0)) / 100.0), 0) as to_pay_commissioner
+            FROM supplies s
+            LEFT JOIN order_items oi ON oi.supply_id = s.ROWID
+            LEFT JOIN orders o ON oi.order_id = o.id AND o.payment_status = 'Полностью'
+            WHERE s.supplier_id = ? AND s.is_commission = 1 AND s.commission_percent > 0
+            GROUP BY s.ROWID, s.supplier_id, s.purchase_date, s.supply_number, s.commission_percent
+            HAVING COALESCE(SUM(oi.total_price * (100.0 - COALESCE(s.commission_percent, 0)) / 100.0), 0) > 0
+            ORDER BY COALESCE(s.purchase_date, s.created_at) ASC, s.ROWID ASC
+        ''', (contractor_id,))
+        
+        supplies = cursor.fetchall()
+        
+        if not supplies:
+            conn.close()
+            return jsonify({'error': 'Нет комиссионных поставок для выплаты у этого комиссионера'}), 400
+        
+        # Считаем уже выплаченное для этого комиссионера
+        cursor.execute('''
+            SELECT COALESCE(SUM(sum_payment), 0)
+            FROM supplier_payments
+            WHERE supplier_id = ?
+        ''', (contractor_id,))
+        total_paid_result = cursor.fetchone()
+        total_paid = float(total_paid_result[0]) if total_paid_result and total_paid_result[0] else 0.0
+        
+        # Считаем общую сумму к выплате для этого комиссионера
+        total_to_pay = sum(float(supply[5]) if len(supply) > 5 and supply[5] else 0.0 for supply in supplies)
+        
+        # Распределяем выплаты пропорционально по поставкам, начиная с самой старой
+        remaining_payment = payment_amount
+        supplies_paid = []
+        
+        # Распределяем сумму по поставкам комиссионера, начиная с самой старой
+        for supply in supplies:
+            if hasattr(supply, 'keys'):
+                supply_id = supply['supply_id']
+                supplier_id = supply['supplier_id']
+                supply_number = supply['supply_number'] or ''
+                to_pay_commissioner = float(supply['to_pay_commissioner']) if supply['to_pay_commissioner'] else 0.0
+            else:
+                supply_id = supply[0]
+                supplier_id = supply[1]
+                supply_number = supply[3] or ''
+                to_pay_commissioner = float(supply[5]) if len(supply) > 5 and supply[5] else 0.0
+            
+            # Считаем уже выплаченное для этой поставки (пропорционально общим выплатам)
+            # Если общая сумма к выплате > 0, распределяем выплаты пропорционально
+            supply_paid = 0.0
+            if total_to_pay > 0:
+                supply_paid = (to_pay_commissioner / total_to_pay) * total_paid
+            
+            remaining_to_pay = to_pay_commissioner - supply_paid
+            
+            if remaining_to_pay <= 0:
+                continue  # Эта поставка уже полностью выплачена
+            
+            # Определяем сколько выплачиваем для этой поставки
+            payment_for_this_supply = min(remaining_payment, remaining_to_pay)
+            
+            if payment_for_this_supply > 0:
+                # Записываем выплату в supplier_payments
+                cursor.execute('''
+                    INSERT INTO supplier_payments (supplier_id, sum_payment, date_payment, related_supplies, comment)
+                    VALUES (?, ?, CURRENT_TIMESTAMP, ?, ?)
+                ''', (supplier_id, payment_for_this_supply, supply_number, f'Выплата комиссии по поставке {supply_number}'))
+                
+                supplies_paid.append({
+                    'supply_id': supply_id,
+                    'supply_number': supply_number,
+                    'to_pay': to_pay_commissioner,
+                    'already_paid': supply_paid,
+                    'payment': payment_for_this_supply,
+                    'remaining_after': remaining_to_pay - payment_for_this_supply
+                })
+                
+                remaining_payment -= payment_for_this_supply
+            
+            if remaining_payment <= 0:
+                break  # Вся сумма распределена
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({
+            'success': True,
+            'total_payment': payment_amount,
+            'distributed': payment_amount - remaining_payment,
+            'remaining': remaining_payment,
+            'supplies_paid': supplies_paid
+        })
+        
+    except Exception as e:
+        print(f"Ошибка API pay commissions: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/commissions/detail', methods=['GET'])
+def api_commissions_detail():
+    """Детальная информация по комиссиям для модального окна выплат"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем список комиссионеров с их задолженностями
+        # Комиссионер = контрагент, который является supplier_id для комиссионных поставок
+        # Сначала получаем всех комиссионеров (контрагентов с комиссионными поставками)
+        cursor.execute('''
+            SELECT DISTINCT c.ROWID, c.login, c.full_name
+            FROM contractors c
+            INNER JOIN supplies s ON s.supplier_id = c.ROWID
+            WHERE s.is_commission = 1
+        ''')
+        
+        contractors = cursor.fetchall()
+        
+        # Проверяем существование таблицы supplier_payments один раз
+        cursor.execute('''
+            SELECT name FROM sqlite_master 
+            WHERE type='table' AND name='supplier_payments'
+        ''')
+        table_exists = cursor.fetchone()
+        
+        commissions = []
+        total_commission = 0.0
+        total_paid = 0.0
+        total_to_pay = 0.0
+        
+        # Для каждого комиссионера считаем накопленную комиссию и выплаченное
+        for row in contractors:
+            # Обрабатываем как Row объект или tuple
+            try:
+                if hasattr(row, 'keys'):
+                    # sqlite3.Row использует имена колонок из SELECT, проверяем что есть
+                    contractor_id = row[0]  # Первый элемент - ROWID
+                    login_val = row[1] if len(row) > 1 else None  # Второй - login
+                    full_name_val = row[2] if len(row) > 2 else None  # Третий - full_name
+                    contractor_name = (login_val if login_val else None) or (full_name_val if full_name_val else None) or 'Без имени'
+                else:
+                    contractor_id = row[0]
+                    login_val = row[1] if len(row) > 1 and row[1] else None
+                    full_name_val = row[2] if len(row) > 2 and row[2] else None
+                    contractor_name = (login_val if login_val else None) or (full_name_val if full_name_val else None) or 'Без имени'
+            except Exception as e:
+                print(f"Ошибка обработки строки комиссионера: {e}, row={row}, type={type(row)}")
+                # Пробуем просто по индексу
+                try:
+                    contractor_id = row[0]
+                    contractor_name = (row[1] if len(row) > 1 and row[1] else None) or (row[2] if len(row) > 2 and row[2] else None) or 'Без имени'
+                except:
+                    continue
+            
+            # Получаем все комиссионные поставки этого комиссионера
+            cursor.execute('''
+                SELECT s.ROWID, s.supply_number, s.commission_percent, s.purchase_date
+                FROM supplies s
+                WHERE s.supplier_id = ? AND s.is_commission = 1 AND s.commission_percent > 0
+                ORDER BY s.purchase_date DESC
+            ''', (contractor_id,))
+            supplies_list = cursor.fetchall()
+            
+            # Считаем общую сумму к выплате и выручку
+            # Учитываем только оплаченные заказы
+            cursor.execute('''
+                SELECT COALESCE(SUM(oi.total_price * (100.0 - COALESCE(s.commission_percent, 0)) / 100.0), 0) as to_pay_commissioner,
+                       COALESCE(SUM(oi.total_price), 0) as total_revenue
+                FROM order_items oi
+                INNER JOIN supplies s ON oi.supply_id = s.ROWID
+                INNER JOIN orders o ON oi.order_id = o.id
+                WHERE s.supplier_id = ? AND s.is_commission = 1 AND s.commission_percent > 0 AND o.payment_status = 'Полностью'
+            ''', (contractor_id,))
+            commission_result = cursor.fetchone()
+            to_pay_commissioner = float(commission_result[0]) if commission_result and commission_result[0] else 0.0
+            total_revenue = float(commission_result[1]) if commission_result and len(commission_result) > 1 and commission_result[1] else 0.0
+            
+            # Сумма всех выплат из supplier_payments для этого комиссионера
+            if table_exists:
+                cursor.execute('''
+                    SELECT COALESCE(SUM(sum_payment), 0)
+                    FROM supplier_payments
+                    WHERE supplier_id = ?
+                ''', (contractor_id,))
+                paid_result = cursor.fetchone()
+                paid = float(paid_result[0]) if paid_result and paid_result[0] else 0.0
+            else:
+                paid = 0.0
+            
+            to_pay = to_pay_commissioner - paid
+            if to_pay < 0:
+                to_pay = 0.0
+            
+            # Детали по поставкам для tooltip
+            supplies_details = []
+            for supply_row in supplies_list:
+                supply_id = supply_row[0]
+                supply_number = supply_row[1] or f"ID {supply_id}"
+                commission_percent = supply_row[2] or 0
+                
+                # Выручка и сумма к выплате по этой поставке
+                # Учитываем только оплаченные заказы
+                cursor.execute('''
+                    SELECT 
+                        COALESCE(SUM(oi.total_price), 0) as total_revenue,
+                        COALESCE(SUM(oi.total_price * (100.0 - COALESCE(?, 0)) / 100.0), 0) as to_pay_commissioner
+                    FROM order_items oi
+                    INNER JOIN orders o ON oi.order_id = o.id
+                    WHERE oi.supply_id = ? AND o.payment_status = 'Полностью'
+                ''', (commission_percent, supply_id))
+                supply_result = cursor.fetchone()
+                supply_revenue = float(supply_result[0]) if supply_result and supply_result[0] else 0.0
+                supply_to_pay = float(supply_result[1]) if supply_result and len(supply_result) > 1 and supply_result[1] else 0.0
+                
+                # Выплаченное по этой поставке (пока считаем пропорционально общим выплатам)
+                supply_paid = 0.0
+                if paid > 0 and to_pay_commissioner > 0:
+                    supply_paid = (supply_to_pay / to_pay_commissioner) * paid
+                
+                supply_remaining = supply_to_pay - supply_paid
+                if supply_remaining < 0:
+                    supply_remaining = 0.0
+                
+                if supply_remaining > 0:  # Показываем только поставки с остатком к выплате
+                    supplies_details.append({
+                        'supply_number': supply_number,
+                        'remaining': supply_remaining
+                    })
+            
+            # Показываем комиссионера если есть хотя бы какая-то выручка (даже если уже выплачено)
+            # Но для отображения в таблице показываем только тех, кому еще должны
+            if total_revenue > 0:
+                total_commission += total_revenue  # total_commission теперь = общая выручка
+                total_paid += paid
+                if to_pay > 0:
+                    total_to_pay += to_pay
+                
+                # В модальное окно показываем только тех, кому еще должны (даже если сумма очень маленькая)
+                if to_pay > 0:
+                    commissions.append({
+                        'contractor_id': contractor_id,
+                        'contractor_name': contractor_name,
+                        'total_commission': total_revenue,  # Общая выручка по поставкам этого комиссионера
+                        'total_paid': paid,
+                        'to_pay': to_pay,
+                        'supplies': supplies_details  # Детали по поставкам для tooltip
+                    })
+                    print(f"DEBUG commissions_detail: комиссионер {contractor_name} (ID={contractor_id}): выручка={total_revenue}, к выплате={to_pay_commissioner}, выплачено={paid}, остаток к выплате={to_pay}")
+        
+        conn.close()
+        
+        return jsonify({
+            'commissions': commissions,
+            'summary': {
+                'total_commission': total_commission,
+                'total_paid': total_paid,
+                'total_to_pay': total_to_pay
+            }
+        })
+    except Exception as e:
+        print(f"Ошибка в api_commissions_detail: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/dashboard/reservations', methods=['GET'])
+def api_dashboard_reservations():
+    """Статистика по бронированиям (ожидаемые поступления)"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Активные бронирования: все незавершенные заказы с неполной оплатой
+        # Учитываем только заказы с неполной оплатой (payment_status != 'Полностью')
+        # и используем owed_amount если он задан и больше 0, иначе total_amount
+        # Исключаем завершенные заказы (is_completed = 1)
+        cursor.execute('''
+            SELECT 
+                COUNT(*) as active_count,
+                COALESCE(SUM(
+                    CASE 
+                        WHEN owed_amount IS NOT NULL AND owed_amount > 0 THEN owed_amount
+                        ELSE COALESCE(total_amount, 0)
+                    END
+                ), 0) as total_amount
+            FROM orders
+            WHERE (payment_status IS NULL OR payment_status != 'Полностью')
+              AND (is_completed IS NULL OR is_completed = 0)
+        ''')
+        
+        result1 = cursor.fetchone()
+        
+        # Ожидаемые поступления: сумма заказов со статусами от "Копит" до "Получен", которые не оплачены полностью
+        cursor.execute('''
+            SELECT 
+                COALESCE(SUM(
+                    CASE 
+                        WHEN owed_amount IS NOT NULL AND owed_amount > 0 THEN owed_amount
+                        ELSE COALESCE(total_amount, 0)
+                    END
+                ), 0) as expected_amount
+            FROM orders
+            WHERE status IN ('Копит', 'Жду решения', 'Скан', 'Расписать', 'Собрать', 'Упаковать', 'Готов к отправке', 'Встреча', 'В пути', 'Доставлен', 'Получен')
+              AND (payment_status IS NULL OR payment_status != 'Полностью')
+              AND (is_completed IS NULL OR is_completed = 0)
+        ''')
+        
+        result2 = cursor.fetchone()
+        
+        # Неоплаченные заказы: количество и сумма заказов со статусом от "Готов к отправке" и выше, не оплаченных полностью
+        cursor.execute('''
+            SELECT 
+                COUNT(*) as unpaid_count,
+                COALESCE(SUM(
+                    CASE 
+                        WHEN owed_amount IS NOT NULL AND owed_amount > 0 THEN owed_amount
+                        ELSE COALESCE(total_amount, 0)
+                    END
+                ), 0) as unpaid_amount
+            FROM orders
+            WHERE status IN ('Готов к отправке', 'Встреча', 'В пути', 'Доставлен', 'Получен')
+              AND (payment_status IS NULL OR payment_status != 'Полностью')
+              AND (is_completed IS NULL OR is_completed = 0)
+        ''')
+        
+        result3 = cursor.fetchone()
+        
+        conn.close()
+        
+        return jsonify({
+            'active_count': result1['active_count'] or 0,
+            'expected_amount': result2['expected_amount'] or 0,  # Ожидаемые поступления
+            'unpaid_count': result3['unpaid_count'] or 0,  # Количество неоплаченных заказов
+            'unpaid_amount': result3['unpaid_amount'] or 0  # Сумма неоплаченных заказов
+        })
+        
+    except Exception as e:
+        print(f"Ошибка в api_dashboard_reservations: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/dashboard/sales', methods=['GET'])
+def api_dashboard_sales():
+    """Статистика по распроданным поставкам"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем все поставки с количеством закупленных и проданных монет
+        cursor.execute('''
+            SELECT 
+                s.ROWID as supply_id,
+                s.total_coins,
+                s.total_amount,
+                s.break_even_date,
+                COALESCE(SUM(CASE WHEN o.payment_status = 'Полностью' THEN oi.quantity ELSE 0 END), 0) as sold_coins
+            FROM supplies s
+            LEFT JOIN order_items oi ON oi.supply_id = s.ROWID
+            LEFT JOIN orders o ON oi.order_id = o.id
+            WHERE s.is_loan = 0 AND s.is_commission = 0
+            GROUP BY s.ROWID, s.total_coins, s.total_amount, s.break_even_date
+        ''')
+        
+        supplies = cursor.fetchall()
+        
+        sold_out_count = 0  # Полностью распродан (продано строго равно закуплено)
+        oversold_count = 0  # Перераспродажа (продано больше закуплено)
+        total_profit = 0.0  # Сумма прибыли от всех поставок с продажами
+        profitability_sum = 0.0
+        profitability_count = 0
+        completed_today = 0
+        
+        for supply in supplies:
+            supply_id = supply[0]
+            total_coins = int(supply[1] or 0) if supply[1] else 0
+            total_amount = float(supply[2] or 0) if supply[2] else 0.0
+            break_even_date = supply[3]
+            sold_coins = int(supply[4] or 0) if supply[4] else 0
+            
+            # Получаем выручку от продаж для этой поставки (для всех поставок с продажами)
+            cursor.execute('''
+                SELECT COALESCE(SUM(oi.total_price), 0)
+                FROM order_items oi
+                LEFT JOIN orders o ON oi.order_id = o.id
+                WHERE oi.supply_id = ? AND o.payment_status = 'Полностью'
+            ''', (supply_id,))
+            revenue_row = cursor.fetchone()
+            revenue = float(revenue_row[0]) if revenue_row and revenue_row[0] else 0.0
+            
+            # Считаем прибыль для всех поставок, где есть продажи
+            if total_amount > 0 and revenue > 0:
+                # Для полностью распроданных поставок: прибыль = выручка - полная стоимость закупки
+                # Для частично распроданных: прибыль = выручка - (стоимость закупки * доля проданных монет)
+                if sold_coins > 0 and total_coins > 0:
+                    # Пропорционально считаем стоимость закупки проданной части
+                    sold_ratio = sold_coins / total_coins
+                    purchase_cost = total_amount * sold_ratio
+                    profit = revenue - purchase_cost
+                    total_profit += profit  # Суммируем прибыль от всех поставок
+                
+                # Рентабельность считаем только для полностью распроданных поставок
+                if sold_coins == total_coins and total_coins > 0:
+                    sold_out_count += 1
+                    profit_full = revenue - total_amount
+                    profitability = (profit_full / total_amount) * 100
+                    profitability_sum += profitability
+                    profitability_count += 1
+                    
+                    # Проверяем завершено сегодня
+                    if break_even_date:
+                        try:
+                            from datetime import datetime
+                            if isinstance(break_even_date, str):
+                                break_date = datetime.strptime(break_even_date[:10], '%Y-%m-%d').date()
+                            else:
+                                break_date = break_even_date
+                            if break_date == datetime.now().date():
+                                completed_today += 1
+                        except:
+                            pass
+            
+            # Перераспродажа: продано больше закуплено (проверяем независимо от расчета прибыли)
+            if sold_coins > total_coins and total_coins > 0:
+                oversold_count += 1
+        
+        # Средняя рентабельность только для полностью распроданных поставок
+        avg_profitability = round(profitability_sum / profitability_count, 2) if profitability_count > 0 else 0.0
+        
+        # Получаем сумму всех расходов для учета в аналитике
+        cursor.execute('''
+            SELECT COALESCE(SUM(amount), 0)
+            FROM expenses
+        ''')
+        expenses_result = cursor.fetchone()
+        total_expenses = float(expenses_result[0]) if expenses_result and expenses_result[0] else 0.0
+        
+        # Чистая прибыль с учетом расходов
+        net_profit = total_profit - total_expenses
+        
+        # Пересчитываем среднюю рентабельность с учетом расходов
+        # Для расчета используем общую стоимость закупок полностью распроданных поставок
+        cursor.execute('''
+            SELECT COALESCE(SUM(s.total_amount), 0)
+            FROM supplies s
+            WHERE EXISTS (
+                SELECT 1 FROM order_items oi
+                LEFT JOIN orders o ON oi.order_id = o.id
+                WHERE oi.supply_id = s.ROWID
+                  AND o.payment_status = 'Полностью'
+                GROUP BY oi.supply_id
+                HAVING COALESCE(SUM(oi.quantity), 0) = s.total_coins
+                  AND s.total_coins > 0
+            )
+        ''')
+        total_purchase_result = cursor.fetchone()
+        total_purchase_amount = float(total_purchase_result[0]) if total_purchase_result and total_purchase_result[0] else 0.0
+        
+        net_avg_profitability = avg_profitability
+        if total_purchase_amount > 0 and total_expenses > 0:
+            # Вычитаем расходы из прибыли пропорционально стоимости закупок
+            expenses_ratio = (total_expenses / total_purchase_amount) * 100 if total_purchase_amount > 0 else 0
+            net_avg_profitability = avg_profitability - expenses_ratio
+        
+        conn.close()
+        
+        return jsonify({
+            'sold_out_count': sold_out_count,
+            'oversold_count': oversold_count,  # Перераспродажа
+            'total_revenue': round(net_profit, 2),  # Теперь это чистая прибыль (прибыль минус расходы)
+            'avg_profitability': avg_profitability,
+            'net_avg_profitability': round(net_avg_profitability, 2),  # Рентабельность с учетом расходов
+            'total_expenses': total_expenses,
+            'completed_today': completed_today
+        })
+        
+    except Exception as e:
+        print(f"Ошибка в api_dashboard_sales: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+# ==================== API для поставок перенесены в blueprints/supplies.py
+
+
+@app.route('/api/dashboard/notifications', methods=['GET'])
+def api_dashboard_notifications():
+    """Получить уведомления для дашборда о достижении целей по поставкам"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        notifications = []
+        notification_id = 1
+        
+        # Получаем поставки, которые достигли окупаемости, но уведомление еще не отправлялось
+        # Используем ROWID, так как id может быть NULL
+        cursor.execute('''
+            SELECT 
+                s.ROWID as id,
+                s.supply_number,
+                s.break_even_date,
+                s.purchase_date,
+                c.login as supplier_name,
+                c.full_name as supplier_full_name
+            FROM supplies s
+            LEFT JOIN contractors c ON s.supplier_id = c.id
+            WHERE s.break_even_date IS NOT NULL
+              AND (s.notification_break_even_sent IS NULL OR s.notification_break_even_sent = 0)
+            ORDER BY s.break_even_date DESC
+            LIMIT 10
+        ''')
+        
+        break_even_supplies = cursor.fetchall()
+        
+        for supply in break_even_supplies:
+            supply_id = supply[0]
+            supply_number = supply[1] or f'#{supply_id}'
+            break_even_date = supply[2]
+            purchase_date = supply[3] or ''
+            supplier_name = supply[4] or supply[5] or 'Неизвестный поставщик'
+            
+            # Форматируем дату
+            try:
+                if purchase_date:
+                    if isinstance(purchase_date, str):
+                        date_obj = datetime.datetime.strptime(purchase_date[:10], '%Y-%m-%d')
+                    else:
+                        date_obj = purchase_date
+                    formatted_date = date_obj.strftime('%d.%m.%Y')
+                else:
+                    formatted_date = 'неизвестная дата'
+            except:
+                formatted_date = str(purchase_date) if purchase_date else 'неизвестная дата'
+            
+            message = f'Поставка {supply_number} от {formatted_date}, поставщик {supplier_name} окупилась'
+            
+            notifications.append({
+                'id': notification_id,
+                'type': 'success',
+                'message': message,
+                'supply_id': supply_id,
+                'achievement_type': 'break_even',
+                'created_at': break_even_date if break_even_date else datetime.datetime.now().isoformat()
+            })
+            notification_id += 1
+        
+        # Получаем поставки, которые достигли 20% прибыли, но уведомление еще не отправлялось
+        # Используем ROWID, так как id может быть NULL
+        cursor.execute('''
+            SELECT 
+                s.ROWID as id,
+                s.supply_number,
+                s.reached_20_percent,
+                s.purchase_date,
+                c.login as supplier_name,
+                c.full_name as supplier_full_name
+            FROM supplies s
+            LEFT JOIN contractors c ON s.supplier_id = c.id
+            WHERE s.reached_20_percent IS NOT NULL
+              AND (s.notification_20_percent_sent IS NULL OR s.notification_20_percent_sent = 0)
+            ORDER BY s.reached_20_percent DESC
+            LIMIT 10
+        ''')
+        
+        profit_20_supplies = cursor.fetchall()
+        
+        for supply in profit_20_supplies:
+            supply_id = supply[0]
+            supply_number = supply[1] or f'#{supply_id}'
+            reached_20_date = supply[2]
+            purchase_date = supply[3] or ''
+            supplier_name = supply[4] or supply[5] or 'Неизвестный поставщик'
+            
+            # Форматируем дату
+            try:
+                if purchase_date:
+                    if isinstance(purchase_date, str):
+                        date_obj = datetime.datetime.strptime(purchase_date[:10], '%Y-%m-%d')
+                    else:
+                        date_obj = purchase_date
+                    formatted_date = date_obj.strftime('%d.%m.%Y')
+                else:
+                    formatted_date = 'неизвестная дата'
+            except:
+                formatted_date = str(purchase_date) if purchase_date else 'неизвестная дата'
+            
+            message = f'Поставка {supply_number} от {formatted_date}, поставщик {supplier_name} достигла 20% рентабельности'
+            
+            notifications.append({
+                'id': notification_id,
+                'type': 'success',
+                'message': message,
+                'supply_id': supply_id,
+                'achievement_type': '20_percent',
+                'created_at': reached_20_date if reached_20_date else datetime.datetime.now().isoformat()
+            })
+            notification_id += 1
+        
+        # Получаем уведомления о доставке (изменения статусов заказов)
+        try:
+            cursor.execute('''
+                SELECT name FROM sqlite_master 
+                WHERE type='table' AND name='order_notifications'
+            ''')
+            table_exists = cursor.fetchone()
+            
+            if table_exists:
+                # Проверяем наличие колонок supply_id и notification_type
+                cursor.execute('PRAGMA table_info(order_notifications)')
+                columns_info = cursor.fetchall()
+                column_names = [col[1] for col in columns_info] if columns_info else []
+                
+                # Добавляем колонки, если их нет
+                if 'supply_id' not in column_names:
+                    try:
+                        cursor.execute('ALTER TABLE order_notifications ADD COLUMN supply_id INTEGER')
+                        conn.commit()
+                        print("DEBUG: Добавлена колонка supply_id в order_notifications")
+                    except Exception as e:
+                        print(f"DEBUG: Ошибка при добавлении supply_id: {e}")
+                
+                if 'notification_type' not in column_names:
+                    try:
+                        cursor.execute('ALTER TABLE order_notifications ADD COLUMN notification_type TEXT')
+                        conn.commit()
+                        print("DEBUG: Добавлена колонка notification_type в order_notifications")
+                    except Exception as e:
+                        print(f"DEBUG: Ошибка при добавлении notification_type: {e}")
+                
+                cursor.execute('''
+                    SELECT 
+                        notif.id,
+                        notif.order_id,
+                        notif.supply_id,
+                        notif.notification_type,
+                        notif.message,
+                        notif.created_at,
+                        o.item_number,
+                        c.login as contractor_name,
+                        s.supply_number
+                    FROM order_notifications notif
+                    LEFT JOIN orders o ON notif.order_id = o.id
+                    LEFT JOIN contractors c ON o.contractor_id = c.id
+                    LEFT JOIN supplies s ON notif.supply_id = s.ROWID
+                    WHERE notif.is_read = 0
+                    ORDER BY notif.created_at DESC
+                    LIMIT 20
+                ''')
+                
+                delivery_notifications = cursor.fetchall()
+            else:
+                delivery_notifications = []
+        except Exception as notif_error:
+            print(f"Ошибка при получении уведомлений о доставке: {notif_error}")
+            import traceback
+            print(f"Traceback: {traceback.format_exc()}")
+            delivery_notifications = []
+        
+        for notif in delivery_notifications:
+                notif_id = notif[0]
+                order_id = notif[1]
+                supply_id = notif[2]
+                notification_type = notif[3] or 'delivery'
+                message = notif[4] or 'Изменение статуса доставки'
+                created_at = notif[5] or datetime.datetime.now().isoformat()
+                item_number = notif[6] or f'#{order_id}'
+                contractor_name = notif[7] or 'Неизвестный'
+                supply_number = notif[8] if len(notif) > 8 else None
+                
+                # Определяем тип уведомления для отображения
+                if notification_type == 'inventory_needed' or notification_type == 'negative_remaining':
+                    notif_type = 'error'
+                    achievement_type = 'inventory'
+                elif notification_type == 'storage_expiring':
+                    notif_type = 'warning'
+                    achievement_type = 'storage_expiring'
+                else:
+                    notif_type = 'info'
+                    achievement_type = 'delivery'
+                
+                notifications.append({
+                    'id': f'{notification_type}_{notif_id}',
+                    'type': notif_type,
+                    'message': message,
+                    'order_id': order_id,
+                    'supply_id': supply_id,
+                    'supply_number': supply_number,
+                    'achievement_type': achievement_type,
+                    'created_at': created_at
+                })
+                notification_id += 1
+        
+        # Проверяем сроки хранения для заказов со статусом "Доставлен"
+        try:
+            today = datetime.datetime.now().date()
+            cursor.execute('''
+                SELECT 
+                    o.id,
+                    o.storage_period,
+                    o.status,
+                    o.item_number,
+                    c.login as contractor_name
+                FROM orders o
+                LEFT JOIN contractors c ON o.contractor_id = c.id
+                WHERE o.status = 'Доставлен'
+                  AND o.storage_period IS NOT NULL
+                  AND o.storage_period != ''
+            ''')
+            
+            orders_with_storage = cursor.fetchall()
+            
+            for order_row in orders_with_storage:
+                if hasattr(order_row, 'keys'):
+                    order_id = order_row['id']
+                    storage_period_str = order_row['storage_period']
+                    status = order_row['status']
+                    item_number = order_row['item_number'] or f'#{order_id}'
+                    contractor_name = order_row['contractor_name'] or 'Неизвестный'
+                else:
+                    order_id = order_row[0]
+                    storage_period_str = order_row[1] if len(order_row) > 1 else None
+                    status = order_row[2] if len(order_row) > 2 else None
+                    item_number = order_row[3] if len(order_row) > 3 else f'#{order_id}'
+                    contractor_name = order_row[4] if len(order_row) > 4 else 'Неизвестный'
+                
+                # Пропускаем если статус уже не "Доставлен"
+                if status != 'Доставлен':
+                    continue
+                
+                # Парсим дату окончания срока хранения
+                try:
+                    if isinstance(storage_period_str, str):
+                        storage_deadline = datetime.datetime.strptime(storage_period_str[:10], '%Y-%m-%d').date()
+                    else:
+                        storage_deadline = storage_period_str
+                    
+                    # Вычисляем разницу в днях
+                    days_remaining = (storage_deadline - today).days
+                    
+                    # Если осталось 2 дня или меньше, создаем/проверяем уведомление
+                    if days_remaining <= 2:
+                        # Проверяем, есть ли уже уведомление для этого заказа
+                        cursor.execute('''
+                            SELECT id FROM order_notifications
+                            WHERE order_id = ? AND message LIKE '%срок хранения%' AND is_read = 0
+                            LIMIT 1
+                        ''', (order_id,))
+                        existing_notif = cursor.fetchone()
+                        
+                        if not existing_notif:
+                            # Создаем новое уведомление
+                            if days_remaining < 0:
+                                message = f"Заказ {item_number} ({contractor_name}): срок хранения истек {abs(days_remaining)} дн. назад"
+                            elif days_remaining == 0:
+                                message = f"Заказ {item_number} ({contractor_name}): срок хранения истекает сегодня"
+                            else:
+                                message = f"Заказ {item_number} ({contractor_name}): срок хранения истекает через {days_remaining} дн."
+                            
+                            cursor.execute('''
+                                INSERT INTO order_notifications 
+                                (order_id, message, created_at, is_read)
+                                VALUES (?, ?, ?, 0)
+                            ''', (order_id, message, datetime.datetime.now().isoformat()))
+                            conn.commit()
+                            print(f"DEBUG: Создано уведомление о сроке хранения для заказа {order_id}: {message}")
+                        
+                        # Добавляем уведомление в список для отображения
+                        if days_remaining < 0:
+                            notif_type = 'error'
+                        elif days_remaining == 0:
+                            notif_type = 'warning'
+                        else:
+                            notif_type = 'warning'
+                        
+                        notifications.append({
+                            'id': f'storage_{order_id}',
+                            'type': notif_type,
+                            'message': f"Заказ {item_number} ({contractor_name}): срок хранения истекает {storage_deadline.strftime('%d.%m.%Y')}" + 
+                                      (f" (осталось {days_remaining} дн.)" if days_remaining >= 0 else f" (просрочено {abs(days_remaining)} дн.)"),
+                            'order_id': order_id,
+                            'achievement_type': 'storage_expiring',
+                            'created_at': datetime.datetime.now().isoformat()
+                        })
+                        notification_id += 1
+                    elif days_remaining < -1:
+                        # Удаляем уведомления для заказов, срок хранения которых истек более 1 дня назад
+                        cursor.execute('''
+                            DELETE FROM order_notifications
+                            WHERE order_id = ? AND message LIKE '%срок хранения%'
+                        ''', (order_id,))
+                        conn.commit()
+                        
+                except Exception as date_error:
+                    print(f"Ошибка при обработке срока хранения для заказа {order_id}: {date_error}")
+                    continue
+                    
+        except Exception as storage_error:
+            print(f"Ошибка при проверке сроков хранения: {storage_error}")
+        
+        conn.close()
+        
+        # Сортируем уведомления по дате создания (новые первыми)
+        notifications.sort(key=lambda x: x.get('created_at', ''), reverse=True)
+        
+        # Если нет уведомлений, показываем информационное сообщение
+        if not notifications:
+            notifications = [{
+                'id': 1,
+                'type': 'info',
+                'message': 'Система мониторинга активна. Нет новых достижений.',
+                'created_at': datetime.datetime.now().isoformat()
+            }]
+        
+        return jsonify(notifications)
+        
+    except Exception as e:
+        print(f"Ошибка API notifications: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/dashboard/notifications/mark-read', methods=['POST'])
+def api_mark_notification_read():
+    """Пометить уведомление как прочитанное"""
+    try:
+        data = request.get_json()
+        achievement_type = data.get('achievement_type')
+        notification_id = data.get('id')
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Обработка уведомлений о доставке
+        if achievement_type == 'delivery' and notification_id:
+            # Извлекаем ID из строки вида "delivery_123"
+            if isinstance(notification_id, str) and notification_id.startswith('delivery_'):
+                notif_id = notification_id.replace('delivery_', '')
+                try:
+                    notif_id = int(notif_id)
+                    cursor.execute('UPDATE order_notifications SET is_read = 1 WHERE id = ?', (notif_id,))
+                    conn.commit()
+                except:
+                    pass
+        
+        # Обработка уведомлений о сроке хранения
+        if achievement_type == 'storage_expiring' and notification_id:
+            # Извлекаем order_id из строки вида "storage_123"
+            if isinstance(notification_id, str) and notification_id.startswith('storage_'):
+                order_id_str = notification_id.replace('storage_', '')
+                try:
+                    order_id = int(order_id_str)
+                    cursor.execute('''
+                        UPDATE order_notifications 
+                        SET is_read = 1 
+                        WHERE order_id = ? AND message LIKE '%срок хранения%'
+                    ''', (order_id,))
+                    conn.commit()
+                except:
+                    pass
+        
+        # Обработка уведомлений об инвентаризации
+        if achievement_type == 'inventory' and notification_id:
+            # Извлекаем ID из строки вида "inventory_needed_123" или "negative_remaining_123"
+            if isinstance(notification_id, str):
+                if notification_id.startswith('inventory_needed_'):
+                    notif_id = notification_id.replace('inventory_needed_', '')
+                elif notification_id.startswith('negative_remaining_'):
+                    notif_id = notification_id.replace('negative_remaining_', '')
+                else:
+                    notif_id = notification_id
+                
+                try:
+                    notif_id = int(notif_id)
+                    cursor.execute('UPDATE order_notifications SET is_read = 1 WHERE id = ?', (notif_id,))
+                    conn.commit()
+                except:
+                    pass
+        
+        # Обработка уведомлений о поставках (существующий код)
+        if achievement_type in ['break_even', '20_percent']:
+            supply_id = data.get('supply_id')
+            
+            if not supply_id:
+                conn.close()
+                return jsonify({'error': 'Не указан supply_id'}), 400
+            
+            # Используем ROWID для обновления, так как id может быть NULL
+            if achievement_type == 'break_even':
+                cursor.execute('''
+                    UPDATE supplies 
+                    SET notification_break_even_sent = 1 
+                    WHERE ROWID = ?
+                ''', (supply_id,))
+            elif achievement_type == '20_percent':
+                cursor.execute('''
+                    UPDATE supplies 
+                    SET notification_20_percent_sent = 1 
+                    WHERE ROWID = ?
+                ''', (supply_id,))
+            else:
+                conn.close()
+                return jsonify({'error': 'Неверный тип достижения'}), 400
+            
+            conn.commit()
+        
+        conn.close()
+        
+        return jsonify({'success': True})
+        
+    except Exception as e:
+        print(f"Ошибка API mark notification read: {e}")
+        return jsonify({'error': str(e)}), 500
+
+# ==================== API ОТСЛЕЖИВАНИЯ ОТПРАВЛЕНИЙ ====================
+
+def detect_carrier_by_number(tracking_number: str) -> str:
+    """Автоидентификация перевозчика по формату номера."""
+    if not tracking_number:
+        return 'unknown'
+    num = tracking_number.upper().strip()
+    digits = ''.join(c for c in num if c.isdigit())  # Только цифры
+    
+    # Почта России: 14 цифр (международные отправления) или 13 цифр (внутренние)
+    # Также может начинаться с букв RP, RA, RR и заканчиваться на RU
+    if num.startswith('RP') or num.startswith('RA') or num.startswith('RR') or num.endswith('RU'):
+        return 'russian_post'
+    if len(digits) == 14:
+        # 14 цифр - это обычно Почта России (международные отправления)
+        return 'russian_post'
+    if len(digits) == 13:
+        # 13 цифр - также может быть Почта России (внутренние отправления)
+        return 'russian_post'
+    
+    # CDEK: обычно 10-12 цифр, или начинается с CDEK
+    if num.startswith('CDEK') or (digits.isdigit() and 10 <= len(digits) <= 12):
+        return 'cdek'
+    
+    return 'unknown'
+
+def map_cdek_status_to_order_status(cdek_status: str) -> tuple:
+    """
+    Маппинг статуса СДЭК в наш статус заказа.
+    Возвращает (order_status, delivery_status).
+    """
+    if not cdek_status:
+        return (None, None)
+    
+    status_lower = cdek_status.lower()
+    
+    # Создан -> Готов к отправке (проверяем ПЕРВЫМ, чтобы не перехватить "Принят в обработку")
+    if 'создан' in status_lower or 'created' in status_lower or 'created_order' in status_lower:
+        return ('Готов к отправке', 'Создан')
+    
+    # Принят на склад до востребования -> Доставлен (проверяем РАНЬШЕ "В пути", так как это финальный статус)
+    # Посылка уже доставлена на склад и доступна для получения
+    # ВАЖНО: проверяем ТОЛЬКО полную фразу "Принят на склад до востребования", чтобы не перехватить другие статусы
+    if 'принят на склад до востребования' in status_lower:
+        return ('Доставлен', 'Принят на склад до востребования')
+    
+    # "Принят" или "ACCEPTED" БЕЗ контекста доставки - это может быть промежуточный статус "Принят в обработку"
+    # Но его НЕ маппим на "В пути", если это не явно "принят на доставку"
+    if 'принят' in status_lower:
+        if 'принят на доставку' not in status_lower and 'доставк' not in status_lower:
+            # Если просто "принят" без контекста - пропускаем, это может быть "Создан" уже обработан
+            pass
+    
+    # В пути (начало движения, принят на доставку и т.д.)
+    if any(word in status_lower for word in ['в пути', 'принят на доставку', 'отправлен', 'прибыл', 
+                                             'in_transit', 'sent', 'arrived', 
+                                             'сортировочный', 'sorting', 'выдан на отправку', 
+                                             'выдан на отправку в г. транзите', 'транзит', 'transit']):
+        return ('В пути', 'В пути')
+    
+    # "ACCEPTED" только с контекстом доставки/транзита
+    if 'accepted' in status_lower:
+        if any(word in status_lower for word in ['transit', 'delivery', 'shipment', 'доставк', 'pickup']):
+            return ('В пути', 'В пути')
+    
+    # Готов к выдаче -> Доставлен
+    if any(word in status_lower for word in ['готов к выдаче', 'поступил', 'заберите', 
+                                              'ready_for_pickup', 'arrived_at_pickup_point',
+                                              'готов к выдаче в пвз']):
+        return ('Доставлен', 'Готов к выдаче')
+    
+    # Вручен -> Получен
+    if any(word in status_lower for word in ['вручен', 'получен покупателем', 'delivered', 
+                                             'received', 'handed']):
+        return ('Получен', 'Вручен')
+    
+    return (None, None)
+
+def map_russian_post_status_to_order_status(post_status: str) -> tuple:
+    """
+    Маппинг статуса Почты России в наш статус заказа.
+    Возвращает (order_status, delivery_status).
+    """
+    if not post_status:
+        return (None, None)
+    
+    status_lower = post_status.lower()
+    
+    # Вручен/Получен -> Получен
+    if any(word in status_lower for word in ['вручен', 'получен', 'выдано', 'delivered', 'received']):
+        return ('Получен', 'Вручен')
+    
+    # Прибыло в место вручения -> Доставлен
+    if any(word in status_lower for word in ['прибыло в место вручения', 'прибыло в отделение', 
+                                             'доставлено', 'готово к выдаче', 'arrived']):
+        return ('Доставлен', 'Прибыло в место вручения')
+    
+    # В пути
+    if any(word in status_lower for word in ['в пути', 'отправлено', 'покинуло', 'принято к перевозке',
+                                             'в обработке', 'в сортировке', 'in_transit', 'sent']):
+        return ('В пути', 'В пути')
+    
+    # Принято -> Готов к отправке
+    if any(word in status_lower for word in ['принято', 'принята', 'created', 'создано']):
+        return ('Готов к отправке', 'Принято')
+    
+    return (None, None)
+
+@app.route('/api/tracking', methods=['GET'])
+def api_tracking():
+    """Единая точка получения статуса отправления по номеру.
+    Пока возвращает заглушку, без реальных запросов к СДЭК/Почте РФ.
+    """
+    try:
+        number = (request.args.get('number') or '').strip()
+        if not number:
+            return jsonify({'error': 'tracking number is required'}), 400
+
+        print(f"DEBUG api_tracking вызвана для номера: {number}")
+        carrier = detect_carrier_by_number(number)
+        print(f"DEBUG определен перевозчик: {carrier}")
+
+        # Если CDEK и заданы ключи — идем в реальный API
+        if carrier == 'cdek':
+            print(f"DEBUG для {number}: начинаем запрос к CDEK API")
+            try:
+                # Попробуем с токеном, если ключи заданы; иначе — без авторизации (публичный эндпоинт CDEK тоже работает)
+                if CDEK_CLIENT_ID and CDEK_CLIENT_SECRET:
+                    try:
+                        token = get_cdek_access_token()
+                        if token:
+                            headers = {'Authorization': f'Bearer {token}', 'Accept': 'application/json'}
+                            print(f"DEBUG для {number}: токен получен, длина={len(token)}, отправляем запрос с авторизацией")
+                        else:
+                            headers = {}
+                            print(f"DEBUG для {number}: токен не получен, отправляем запрос без авторизации")
+                    except Exception as token_error:
+                        # Если не удалось получить токен, пробуем без авторизации
+                        headers = {}
+                        print(f"DEBUG для {number}: ошибка получения токена - {token_error}")
+                else:
+                    headers = {}
+                    print(f"DEBUG для {number}: ключи не установлены, отправляем запрос без авторизации")
+                
+                # Используем правильный endpoint: /orders с параметром cdek_number
+                # Сначала пробуем прод, при 401 пробуем песочницу
+                url = CDEK_TRACK_URL
+                params = {'cdek_number': number}
+                try:
+                    r = requests.get(url, headers=headers, params=params, timeout=15)
+                    print(f"DEBUG CDEK для {number}: первая попытка, статус={r.status_code}, URL={url}, params={params}")
+                    if r.status_code == 401:
+                        url = CDEK_TRACK_URL_SANDBOX
+                        r = requests.get(url, headers=headers, params=params, timeout=15)
+                        print(f"DEBUG CDEK для {number}: вторая попытка (sandbox), статус={r.status_code}")
+                except Exception as req_error:
+                    # Если запрос не удался, переходим к fallback
+                    raise req_error
+                
+                # Проверяем статус ответа
+                if r.status_code == 404:
+                    # 404 Not Found - заказ не найден в системе СДЭК
+                    error_info = 'Заказ не найден в системе СДЭК'
+                    try:
+                        if r.text:
+                            try:
+                                error_data = r.json()
+                                error_info = error_data.get('message') or error_data.get('error_description') or error_info
+                            except:
+                                if '<html' in r.text.lower() or '<title>404' in r.text.lower():
+                                    error_info = 'Заказ не найден в системе СДЭК'
+                                else:
+                                    error_info = r.text[:200] if len(r.text) < 200 else r.text[:200] + '...'
+                            print(f"DEBUG CDEK 404 для {number}: {error_info}")
+                    except Exception as e:
+                        print(f"DEBUG CDEK 404 для {number}: ошибка обработки - {e}")
+                    
+                    return jsonify({
+                        'number': number,
+                        'carrier': 'cdek',
+                        'status': 'Не найден',
+                        'status_code': 404,
+                        'error': error_info,
+                        'events': []
+                    })
+                elif r.status_code == 410:
+                    # 410 Gone - отправление больше не отслеживается или номер недействителен
+                    error_info = 'Отправление больше не отслеживается или номер недействителен'
+                    try:
+                        if r.text:
+                            try:
+                                error_data = r.json()
+                                error_info = error_data.get('message') or error_data.get('error_description') or error_info
+                            except:
+                                if '<html' in r.text.lower() or '<title>410' in r.text.lower():
+                                    error_info = 'Отправление не найдено в системе СДЭК'
+                                else:
+                                    error_info = r.text[:200] if len(r.text) < 200 else r.text[:200] + '...'
+                            print(f"DEBUG CDEK 410 для {number}: {error_info}")
+                    except Exception as e:
+                        print(f"DEBUG CDEK 410 для {number}: ошибка обработки - {e}")
+                    
+                    return jsonify({
+                        'number': number,
+                        'carrier': 'cdek',
+                        'status': 'Не найден',
+                        'status_code': 410,
+                        'error': error_info,
+                        'events': []
+                    })
+                elif r.status_code >= 400:
+                    # Если другая ошибка - переходим к fallback
+                    raise Exception(f'CDEK API вернул статус {r.status_code}')
+                
+                # Пытаемся распарсить JSON
+                try:
+                    payload = r.json() if r.text else {}
+                    # Логируем ответ для отладки
+                    if not payload:
+                        print(f"DEBUG CDEK API ответ для {number}: статус={r.status_code}, payload пустой или нет данных")
+                except Exception as parse_error:
+                    payload = {}
+                    print(f"DEBUG CDEK API ошибка парсинга для {number}: {parse_error}, текст ответа: {r.text[:200] if r.text else 'нет текста'}")
+                
+                # Приводим к унифицированному ответу
+                events = []
+                # СДЭК API v2 возвращает ответ в формате: {"entity": {...}} или {"entities": [...]}
+                order_info = None
+                if isinstance(payload, dict):
+                    # Проверяем структуру ответа СДЭК API v2
+                    if 'entity' in payload:
+                        order_info = payload['entity']
+                    elif 'entities' in payload and isinstance(payload['entities'], list) and len(payload['entities']) > 0:
+                        order_info = payload['entities'][0]
+                    else:
+                        # Если нет entity, возможно payload - это сам объект заказа
+                        order_info = payload
+                
+                # Извлекаем информацию о сроке хранения из ответа СДЭК, если она есть
+                storage_expiration_date = None
+                if order_info and isinstance(order_info, dict):
+                    # Проверяем различные возможные поля для срока хранения
+                    storage_fields = [
+                        'storage_expiration_date', 'storage_expires_at', 'expires_at', 
+                        'expiration_date', 'storage_deadline', 'deadline_date',
+                        'storage_period_end', 'free_storage_until', 'storage_until'
+                    ]
+                    for field in storage_fields:
+                        if field in order_info and order_info[field]:
+                            storage_expiration_date = order_info[field]
+                            print(f"DEBUG CDEK: Найден срок хранения в поле '{field}': {storage_expiration_date}")
+                            break
+                    
+                    # Также проверяем вложенные объекты (например, delivery или pickup_point)
+                    for nested_key in ['delivery', 'pickup_point', 'recipient', 'delivery_point']:
+                        if nested_key in order_info and isinstance(order_info[nested_key], dict):
+                            nested_obj = order_info[nested_key]
+                            for field in storage_fields:
+                                if field in nested_obj and nested_obj[field]:
+                                    storage_expiration_date = nested_obj[field]
+                                    print(f"DEBUG CDEK: Найден срок хранения в {nested_key}.{field}: {storage_expiration_date}")
+                                    break
+                            if storage_expiration_date:
+                                break
+                
+                status_text = 'unknown'
+                key_status_text = None  # Ключевой статус для маппинга
+                
+                if order_info and isinstance(order_info, dict):
+                    # Извлекаем статусы из order_info
+                    states = []
+                    # В СДЭК API v2 статусы находятся в поле 'statuses' как массив объектов
+                    if 'statuses' in order_info and isinstance(order_info['statuses'], list):
+                        states = order_info['statuses']
+                    elif 'status_history' in order_info:
+                        states = order_info['status_history'] if isinstance(order_info['status_history'], list) else [order_info['status_history']]
+                    elif 'history' in order_info:
+                        states = order_info['history'] if isinstance(order_info['history'], list) else [order_info['history']]
+                    
+                    # Если states это не список, пытаемся конвертировать
+                    if not isinstance(states, list):
+                        if states:
+                            states = [states]
+                        else:
+                            states = []
+                    
+                    for s in states:
+                        if isinstance(s, dict):
+                            # В СДЭК API v2 используется date_time для даты статуса
+                            dt = s.get('date_time') or s.get('date') or s.get('timestamp') or s.get('datetime') or ''
+                            # В СДЭК API v2 статус имеет name (название) и code (код)
+                            txt = (s.get('name') or s.get('code') or s.get('status') or 
+                                   s.get('description') or s.get('status_name') or '')
+                            if txt:
+                                # Форматируем дату: берем только дату из ISO формата
+                                date_str = ''
+                                if dt:
+                                    try:
+                                        # Если дата в формате ISO (2025-10-28T12:00:00+00:00), берем только дату
+                                        date_str = dt.split('T')[0] if 'T' in dt else dt[:10]
+                                    except:
+                                        date_str = dt[:10] if len(dt) >= 10 else dt
+                                events.append({'date': date_str, 'text': txt})
+                    
+                    # Если нет событий, но есть хотя бы один статус в order_info
+                    if not events:
+                        # Проверяем код статуса из СДЭК API v2
+                        # Статусы в СДЭК API v2 имеют структуру: {"code": "...", "name": "...", "date_time": "..."}
+                        if states and len(states) > 0:
+                            # Берем последний (самый актуальный) статус
+                            latest_status = states[0] if isinstance(states[0], dict) else {}
+                            status_code = latest_status.get('code', '')
+                            status_name = latest_status.get('name', '')
+                            status_date = latest_status.get('date_time', '')
+                            
+                            if status_name:
+                                events.append({'date': status_date[:10] if status_date else '', 'text': status_name})
+                            elif status_code:
+                                # Если нет name, используем code и пытаемся его расшифровать
+                                events.append({'date': status_date[:10] if status_date else '', 'text': status_code})
+                    
+                    # Определяем ключевой статус по приоритету (самый важный из всех)
+                    # Приоритет: Вручен > Принят на склад до востребования > Готов к выдаче > В пути > Создан > Принят (без контекста)
+                    # Важно: "Принят на склад до востребования" означает что посылка уже доставлена и доступна для получения
+                    status_priority = {
+                        'вручен': 6, 'delivered': 6, 'получен покупателем': 6, 'handed': 6,
+                        'принят на склад до востребования': 5,  # ТОЛЬКО полная фраза
+                        'accepted_at_pickup_point': 5,  # Английский вариант
+                        'готов к выдаче': 4, 'ready_for_pickup': 4, 'ready_to_pickup': 4, 
+                        'поступил': 4, 'arrived_at_pickup_point': 4,
+                        'в пути': 3, 'in_transit': 3, 'принят на доставку': 3,
+                        'отправлен': 3, 'sent': 3, 'прибыл': 3, 'arrived': 3,
+                        'создан': 2, 'created': 2, 'created_order': 2,
+                        # "Принят" без контекста имеет самый низкий приоритет
+                        'принят': 1, 'accepted': 1
+                    }
+                    
+                    max_priority = 0
+                    all_status_texts = []
+                    
+                    # Проверяем все события из статусов
+                    for s in states:
+                        if isinstance(s, dict):
+                            # В СДЭК API v2 статус имеет поля: code, name, date_time
+                            # Коды СДЭК: ACCEPTED_AT_PICK_UP_POINT, DELIVERED, IN_TRANSIT и т.д.
+                            status_code = s.get('code', '')
+                            status_name = s.get('name', '')
+                            
+                            # Используем name если есть, иначе code
+                            txt = status_name if status_name else status_code
+                            if txt:
+                                all_status_texts.append(txt)
+                                # Для маппинга проверяем и код и название
+                                txt_lower = str(txt).lower()
+                                code_lower = status_code.lower() if status_code else ''
+                                
+                                # Проверяем приоритет по названию
+                                for key, priority in status_priority.items():
+                                    # Проверяем точное вхождение ключа в текст статуса
+                                    if (key in txt_lower or key in code_lower) and priority > max_priority:
+                                        max_priority = priority
+                                        key_status_text = txt
+                    
+                    # Проверяем прямой статус в order_info
+                    if isinstance(order_info, dict):
+                        for field in ['status', 'status_name', 'status_code', 'current_status']:
+                            txt = order_info.get(field)
+                            if txt:
+                                all_status_texts.append(str(txt))
+                                txt_lower = str(txt).lower()
+                                for key, priority in status_priority.items():
+                                    if key in txt_lower and priority > max_priority:
+                                        max_priority = priority
+                                        key_status_text = txt
+                    
+                    # Если не нашли по приоритету, выбираем статус умнее
+                    # Приоритет: Создан > Принят (если оба есть, берем более ранний)
+                    if not key_status_text and events:
+                        # Проверяем, есть ли "Создан" среди событий
+                        created_event = None
+                        accepted_event = None
+                        for event in events:
+                            event_text = (event.get('text') or event.get('name') or '').lower()
+                            if 'создан' in event_text or 'created' in event_text:
+                                created_event = event.get('text') or event.get('name')
+                                break
+                            elif 'принят' in event_text and not accepted_event:
+                                accepted_event = event.get('text') or event.get('name')
+                        
+                        # Если есть "Создан", используем его; иначе берем последнее событие
+                        if created_event:
+                            key_status_text = created_event
+                        elif accepted_event:
+                            key_status_text = accepted_event
+                        else:
+                            key_status_text = events[-1].get('text', 'unknown')
+                    elif not key_status_text and all_status_texts:
+                        # В списке статусов тоже ищем "Создан" первым
+                        for status_txt in all_status_texts:
+                            if 'создан' in str(status_txt).lower() or 'created' in str(status_txt).lower():
+                                key_status_text = status_txt
+                                break
+                        if not key_status_text:
+                            key_status_text = all_status_texts[-1]
+                    elif not key_status_text and states:
+                        # Берем название первого (самого актуального) статуса
+                        latest_state = states[0] if isinstance(states[0], dict) else {}
+                        key_status_text = latest_state.get('name') or latest_state.get('code') or 'unknown'
+                
+                if key_status_text:
+                    status_text = key_status_text
+                
+                # Логируем если статус все еще unknown
+                if status_text == 'unknown' and payload:
+                    print(f"DEBUG CDEK API: не удалось определить статус для {number}")
+                    print(f"  payload структура: {type(payload)}")
+                    print(f"  keys: {list(payload.keys()) if isinstance(payload, dict) else 'не словарь'}")
+                    print(f"  order_info: {order_info if order_info else 'None'}")
+                    print(f"  states: {len(states) if states else 0} статусов")
+                    print(f"  events: {len(events)} событий")
+                    # Если есть события, используем последнее как статус
+                    if events:
+                        status_text = events[-1].get('text', 'unknown')
+                        print(f"  Используем последнее событие как статус: {status_text}")
+                
+                # Логируем структуру ответа СДЭК для отладки (только если не нашли срок хранения)
+                if not storage_expiration_date and order_info and isinstance(order_info, dict):
+                    print(f"DEBUG CDEK: Проверяем структуру ответа для поиска срока хранения. Ключи в order_info: {list(order_info.keys())[:20]}")
+                    # Логируем первые несколько уровней вложенности для поиска срока хранения
+                    for key in list(order_info.keys())[:10]:
+                        if isinstance(order_info[key], dict):
+                            print(f"  {key}: {list(order_info[key].keys())[:10]}")
+                
+                # Сохраняем статус в БД если передан order_id
+                order_id = request.args.get('order_id', type=int)
+                status_changed = False
+                
+                if order_id:
+                    order_status, delivery_status = map_cdek_status_to_order_status(status_text)
+                    print(f"DEBUG для заказа {order_id}: status_text='{status_text}', map_cdek_status вернул order_status={order_status}, delivery_status={delivery_status}")
+                    
+                    if order_status or delivery_status:
+                        conn = get_db_connection()
+                        cursor = conn.cursor()
+                        
+                        # Получаем текущий статус заказа
+                        cursor.execute('SELECT status, delivery_status FROM orders WHERE id = ?', (order_id,))
+                        current = cursor.fetchone()
+                        
+                        old_status = current[0] if current else None
+                        old_delivery_status = current[1] if current else None
+                        print(f"DEBUG для заказа {order_id}: старый статус={old_status}, старая доставка={old_delivery_status}")
+                        
+                        # Обновляем статусы
+                        update_fields = []
+                        update_values = []
+                        
+                        if order_status and order_status != old_status:
+                            update_fields.append('status = ?')
+                            update_values.append(order_status)
+                            status_changed = True
+                            print(f"DEBUG для заказа {order_id}: статус будет обновлен с '{old_status}' на '{order_status}'")
+                        
+                        if delivery_status and delivery_status != old_delivery_status:
+                            update_fields.append('delivery_status = ?')
+                            update_values.append(delivery_status)
+                            if old_delivery_status and old_delivery_status != delivery_status:
+                                status_changed = True
+                            print(f"DEBUG для заказа {order_id}: доставка будет обновлена с '{old_delivery_status}' на '{delivery_status}'")
+                        
+                        if not update_fields:
+                            print(f"DEBUG для заказа {order_id}: НЕТ ИЗМЕНЕНИЙ - статусы не обновляются")
+                        
+                        # Обновляем дату изменения статуса
+                        # ВАЖНО: status_date обновляется только если статус меняется на "Доставлен" впервые
+                        # или если его еще нет
+                        if status_changed:
+                            # Проверяем, есть ли уже status_date
+                            cursor.execute('SELECT status_date FROM orders WHERE id = ?', (order_id,))
+                            existing_status_date = cursor.fetchone()
+                            existing_date = None
+                            if existing_status_date:
+                                if hasattr(existing_status_date, 'keys'):
+                                    existing_date = existing_status_date['status_date'] if 'status_date' in existing_status_date.keys() else None
+                                else:
+                                    existing_date = existing_status_date[0] if len(existing_status_date) > 0 else None
+                            
+                            # Если статус меняется на "Доставлен" и status_date еще не установлен, устанавливаем его
+                            # Если status_date уже есть, не обновляем его (сохраняем дату первого появления статуса)
+                            if order_status == 'Доставлен' and not existing_date:
+                                update_fields.append('status_date = ?')
+                                update_values.append(datetime.datetime.now().strftime('%Y-%m-%d'))
+                            elif order_status != 'Доставлен':
+                                # Для других статусов обновляем status_date
+                                update_fields.append('status_date = ?')
+                                update_values.append(datetime.datetime.now().strftime('%Y-%m-%d'))
+                        
+                        # Автоматически устанавливаем срок хранения при статусе "Доставлен"
+                        if order_status == 'Доставлен' and status_changed:
+                            # Проверяем, не установлен ли уже storage_period
+                            cursor.execute('SELECT storage_period FROM orders WHERE id = ?', (order_id,))
+                            current_storage = cursor.fetchone()
+                            current_storage_period = None
+                            if current_storage:
+                                if hasattr(current_storage, 'keys'):
+                                    current_storage_period = current_storage['storage_period'] if 'storage_period' in current_storage.keys() else None
+                                else:
+                                    current_storage_period = current_storage[0] if len(current_storage) > 0 else None
+                            
+                            # Если срок хранения не установлен, устанавливаем его
+                            if not current_storage_period:
+                                storage_deadline = None
+                                
+                                # Если СДЭК предоставил дату срока хранения, используем её
+                                if storage_expiration_date:
+                                    try:
+                                        # Парсим дату из ответа СДЭК (может быть в разных форматах)
+                                        if isinstance(storage_expiration_date, str):
+                                            # Пытаемся распарсить ISO формат или другие форматы
+                                            if 'T' in storage_expiration_date:
+                                                storage_deadline = storage_expiration_date.split('T')[0]
+                                            else:
+                                                storage_deadline = storage_expiration_date[:10]
+                                        else:
+                                            # Если это уже объект даты, конвертируем в строку
+                                            storage_deadline = str(storage_expiration_date)[:10]
+                                        print(f"DEBUG: Используем срок хранения из API СДЭК для заказа {order_id}: {storage_deadline}")
+                                    except Exception as date_parse_error:
+                                        print(f"DEBUG: Ошибка парсинга даты срока хранения от СДЭК: {date_parse_error}")
+                                
+                                # Если СДЭК не предоставил дату, используем дату доставки + 7 дней
+                                if not storage_deadline:
+                                    # Получаем дату доставки (status_date - когда статус изменился на "Доставлен")
+                                    cursor.execute('SELECT status_date FROM orders WHERE id = ?', (order_id,))
+                                    status_date_row = cursor.fetchone()
+                                    delivery_date = None
+                                    
+                                    if status_date_row:
+                                        if hasattr(status_date_row, 'keys'):
+                                            status_date_str = status_date_row['status_date'] if 'status_date' in status_date_row.keys() else None
+                                        else:
+                                            status_date_str = status_date_row[0] if len(status_date_row) > 0 else None
+                                        
+                                        if status_date_str:
+                                            try:
+                                                if isinstance(status_date_str, str):
+                                                    delivery_date = datetime.datetime.strptime(status_date_str[:10], '%Y-%m-%d').date()
+                                                else:
+                                                    delivery_date = status_date_str
+                                            except:
+                                                pass
+                                    
+                                    # Если не удалось определить дату доставки, используем сегодня (fallback)
+                                    if not delivery_date:
+                                        delivery_date = datetime.date.today()
+                                        print(f"DEBUG: Не удалось определить дату доставки для заказа {order_id}, используем сегодня")
+                                    
+                                    # Срок хранения = дата доставки + 7 дней
+                                    storage_deadline = (delivery_date + datetime.timedelta(days=7)).strftime('%Y-%m-%d')
+                                    print(f"DEBUG: Установлен расчетный срок хранения для заказа {order_id}: {storage_deadline} (дата доставки {delivery_date} + 7 дней)")
+                                
+                                update_fields.append('storage_period = ?')
+                                update_values.append(storage_deadline)
+                        
+                        # При изменении статуса на "Получен" удаляем уведомления о сроке хранения и очищаем срок хранения
+                        if order_status == 'Получен' and status_changed:
+                            cursor.execute('''
+                                DELETE FROM order_notifications 
+                                WHERE order_id = ? AND message LIKE '%срок хранения%'
+                            ''', (order_id,))
+                            # Очищаем срок хранения, так как заказ уже получен
+                            cursor.execute('''
+                                UPDATE orders SET storage_period = NULL WHERE id = ?
+                            ''', (order_id,))
+                            print(f"DEBUG: Удалены уведомления о сроке хранения и очищен срок хранения для заказа {order_id}")
+                        
+                        if update_fields:
+                            update_values.append(order_id)
+                            cursor.execute(
+                                f"UPDATE orders SET {', '.join(update_fields)} WHERE id = ?",
+                                update_values
+                            )
+                            conn.commit()
+                            
+                            # Создаем уведомление только при смене на ключевые статусы: "Доставлен" или "Получен"
+                            key_statuses = ['Доставлен', 'Получен']
+                            should_notify = status_changed and order_status and order_status in key_statuses
+                            
+                            print(f"DEBUG уведомление для заказа {order_id}: status_changed={status_changed}, order_status={order_status}, should_notify={should_notify}")
+                            
+                            if should_notify:
+                                # Проверяем, есть ли уже таблица order_notifications
+                                cursor.execute('''
+                                    SELECT name FROM sqlite_master 
+                                    WHERE type='table' AND name='order_notifications'
+                                ''')
+                                table_exists = cursor.fetchone()
+                                
+                                if not table_exists:
+                                    # Создаем таблицу если её нет
+                                    cursor.execute('''
+                                        CREATE TABLE order_notifications (
+                                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                            order_id INTEGER,
+                                            supply_id INTEGER,
+                                            notification_type TEXT,
+                                            status_from TEXT,
+                                            status_to TEXT,
+                                            delivery_status_from TEXT,
+                                            delivery_status_to TEXT,
+                                            message TEXT,
+                                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                                            is_read INTEGER DEFAULT 0,
+                                            FOREIGN KEY (order_id) REFERENCES orders (id)
+                                        )
+                                    ''')
+                                    conn.commit()
+                                
+                                # Получаем информацию о заказе для уведомления
+                                cursor.execute('''
+                                    SELECT o.item_number, c.login as contractor_name
+                                    FROM orders o
+                                    LEFT JOIN contractors c ON o.contractor_id = c.id
+                                    WHERE o.id = ?
+                                ''', (order_id,))
+                                order_info = cursor.fetchone()
+                                
+                                contractor_name = order_info[1] if order_info else 'Неизвестный'
+                                item_number = order_info[0] if order_info else f'#{order_id}'
+                                
+                                # Формируем сообщение
+                                message = f"Заказ {item_number} ({contractor_name}): статус изменен"
+                                if old_status != order_status:
+                                    message += f" с '{old_status}' на '{order_status}'"
+                                
+                                # Создаем уведомление
+                                cursor.execute('''
+                                    INSERT INTO order_notifications 
+                                    (order_id, status_from, status_to, delivery_status_from, delivery_status_to, message)
+                                    VALUES (?, ?, ?, ?, ?, ?)
+                                ''', (order_id, old_status, order_status, old_delivery_status, delivery_status, message))
+                                conn.commit()
+                                print(f"DEBUG: Уведомление создано для заказа {order_id}: {message}")
+                        
+                        conn.close()
+
+                return jsonify({
+                    'number': number,
+                    'carrier': 'cdek',
+                    'status': status_text,
+                    'status_text': status_text,  # Дублируем для совместимости с фронтендом
+                    'events': events,
+                    'status_changed': status_changed
+                })
+            except Exception as cdek_error:
+                # Если запрос к CDEK не удался, возвращаем fallback
+                print(f"Ошибка CDEK API для номера {number}: {cdek_error}")
+                import traceback
+                print(f"Traceback: {traceback.format_exc()}")
+                pass  # Переходим к fallback ниже
+        
+        # Если Почта России - просто возвращаем информацию для ручной проверки
+        elif carrier == 'russian_post':
+            print(f"DEBUG для {number}: Почта России - возвращаем информацию для ручной проверки")
+            tracking_url = f'https://www.pochta.ru/tracking#{number}'
+            return jsonify({
+                'number': number,
+                'carrier': 'russian_post',
+                'status': 'Проверка вручную',
+                'status_text': 'Проверка вручную',  # Дублируем для совместимости
+                'events': [{
+                    'date': '',
+                    'text': 'Отслеживание Почты России - проверка вручную на сайте'
+                }],
+                'tracking_url': tracking_url
+            })
+
+        # Fallback: заглушка
+        print(f"DEBUG для {number}: переходим к fallback, carrier={carrier}")
+        return jsonify({
+            'number': number,
+            'carrier': carrier,
+            'status': 'unknown',
+            'status_text': 'unknown',  # Дублируем для совместимости
+            'events': []
+        })
+    except Exception as e:
+        print(f"DEBUG ОБЩАЯ ОШИБКА api_tracking для {number}: {e}")
+        import traceback
+        print(f"Traceback: {traceback.format_exc()}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/cdek/create-order', methods=['POST'])
+def api_cdek_create_order():
+    """Создание заказа в СДЭК и получение номера отслеживания"""
+    try:
+        data = request.get_json()
+        order_id = data.get('order_id')  # ID заказа в нашей системе
+        
+        if not order_id:
+            return jsonify({'error': 'order_id is required'}), 400
+        
+        # Получаем данные заказа
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT o.*, 
+                   c.full_name, c.phone, c.sdek, c.address,
+                   c.country_id, co.name as country_name
+            FROM orders o
+            LEFT JOIN contractors c ON o.contractor_id = c.id
+            LEFT JOIN countries co ON c.country_id = co.id
+            WHERE o.id = ?
+        ''', (order_id,))
+        
+        order_row = cursor.fetchone()
+        if not order_row:
+            conn.close()
+            return jsonify({'error': 'Заказ не найден'}), 404
+        
+        # Преобразуем Row в dict
+        if hasattr(order_row, 'keys'):
+            order = dict(order_row)
+        else:
+            columns = [desc[0] for desc in cursor.description]
+            order = dict(zip(columns, order_row))
+        
+        conn.close()
+        
+        # Валидация данных контрагента
+        missing_fields = []
+        if not order.get('full_name'):
+            missing_fields.append('ФИО получателя')
+        if not order.get('phone'):
+            missing_fields.append('Телефон получателя')
+        if not order.get('sdek'):
+            missing_fields.append('Отделение СДЭК (ПВЗ)')
+        
+        if missing_fields:
+            return jsonify({
+                'error': 'Недостаточно данных для создания заказа СДЭК',
+                'missing_fields': missing_fields,
+                'contractor_id': order.get('contractor_id')
+            }), 400
+        
+        # Получаем данные из запроса (габариты, вес и код ПВЗ доставки)
+        length = float(data.get('length', 0))  # см
+        width = float(data.get('width', 0))    # см
+        height = float(data.get('height', 0))  # см
+        weight = float(data.get('weight', 0))  # кг
+        delivery_point_code = data.get('delivery_point')  # Код ПВЗ доставки (может быть передан из фронтенда)
+        
+        if not all([length > 0, width > 0, height > 0, weight > 0]):
+            return jsonify({'error': 'Необходимо указать габариты (длина, ширина, высота) и вес посылки'}), 400
+        
+        # Получаем токен СДЭК
+        if not CDEK_CLIENT_ID or not CDEK_CLIENT_SECRET:
+            return jsonify({'error': 'Ключи СДЭК не настроены'}), 500
+        
+        token = get_cdek_access_token()
+        if not token:
+            return jsonify({'error': 'Не удалось получить токен авторизации СДЭК'}), 500
+        
+        # Подготовка данных для создания заказа в СДЭК
+        # Формат согласно документации СДЭК API v2
+        
+        # Парсим ПВЗ из поля sdek (формат может быть разный, например "FRN2" или "ПВЗ [FRN2] ул. Мира д. 29")
+        sdek_code = order.get('sdek', '').strip()
+        # Извлекаем код ПВЗ (обычно в квадратных скобках или просто код)
+        import re
+        pvz_match = re.search(r'\[([A-Z0-9]+)\]', sdek_code)
+        if pvz_match:
+            pvz_code = pvz_match.group(1)
+        else:
+            # Если нет скобок, берем первые буквы/цифры
+            pvz_match = re.match(r'^([A-Z0-9]+)', sdek_code)
+            if pvz_match:
+                pvz_code = pvz_match.group(1)
+            else:
+                pvz_code = sdek_code.split()[0] if sdek_code else ''
+        
+        # Нормализуем телефон (убираем пробелы, дефисы)
+        phone = re.sub(r'[^\d+]', '', order.get('phone', ''))
+        if not phone or len(phone) < 10:
+            return jsonify({
+                'error': 'Не указан корректный телефон получателя',
+                'missing_field': 'phone',
+                'contractor_id': order.get('contractor_id')
+            }), 400
+        
+        if phone and not phone.startswith('+'):
+            if phone.startswith('8'):
+                phone = '+7' + phone[1:]
+            elif phone.startswith('7'):
+                phone = '+' + phone
+            else:
+                phone = '+7' + phone
+        
+        # Формируем запрос для создания заказа в СДЭК согласно API v2
+        # Код ПВЗ отправления всегда SPB24
+        shipment_point_code = "SPB24"
+        
+        # Код ПВЗ доставки: сначала пытаемся взять из запроса (если был введен в модальном окне),
+        # если нет - извлекаем из поля sdek контрагента
+        if not delivery_point_code:
+            if pvz_code and len(pvz_code) > 0:
+                delivery_point_code = pvz_code
+            else:
+                # Если код ПВЗ не найден, возвращаем ошибку (на фронтенде должно быть предложено ввести)
+                return jsonify({
+                    'error': 'Не указан код ПВЗ доставки',
+                    'missing_field': 'delivery_point',
+                    'contractor_id': order.get('contractor_id')
+                }), 400
+        
+        cdek_order_data = {
+            "type": 1,  # 1 - доставка, 2 - доставка со вскрытием
+            "number": str(order_id),  # Номер заказа в нашей системе
+            "tariff_code": 136,  # Тариф "Посылка склад-склад"
+            "shipment_point": shipment_point_code,  # Код ПВЗ отправления (SPB24)
+            "delivery_point": delivery_point_code,  # Код ПВЗ доставки
+            "from": {
+                "location": {
+                    "code": 270,  # Код города Санкт-Петербург
+                    "address": "пр. Юрия Гагарина 2, корп. 4",
+                    "address_full": "Санкт-Петербург, пр. Юрия Гагарина 2, корп. 4"
+                },
+                "name": "SET99 Coins",
+                "company": "SET99 Coins",
+                "phone": "+79991234567"
+            },
+            "to": {
+                "location": {
+                    "code": delivery_point_code  # Код ПВЗ доставки (например, MSK1, FRN2 и т.д.)
+                },
+                "name": order.get('full_name', ''),
+                "phone": phone
+            },
+            "recipient": {
+                "name": order.get('full_name', ''),
+                "phones": [{
+                    "number": phone
+                }]
+            },
+            "packages": [{
+                "number": "1",
+                "weight": int(weight * 1000),  # Вес в граммах
+                "length": int(length * 10),    # Длина в мм
+                "width": int(width * 10),      # Ширина в мм
+                "height": int(height * 10),    # Высота в мм
+                "items": [{
+                    "name": "ГРЗ",
+                    "ware_key": str(order_id),
+                    "amount": 1,
+                    "cost": int(float(order.get('total_amount', 0)) * 100),  # Стоимость в копейках
+                    "weight": int(weight * 1000),  # Вес в граммах
+                    "payment": {
+                        "value": 0
+                    }
+                }]
+            }]
+        }
+        
+        # Отправляем запрос на создание заказа в СДЭК
+        headers = {
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json'
+        }
+        
+        # Пробуем сначала прод, потом песочницу
+        url = CDEK_API_URL + 'orders'
+        try:
+            print(f"DEBUG: Отправляем запрос на создание заказа СДЭК: {url}")
+            print(f"DEBUG: Данные заказа: {json.dumps(cdek_order_data, ensure_ascii=False, indent=2)}")
+            
+            r = requests.post(url, headers=headers, json=cdek_order_data, timeout=30)
+            print(f"DEBUG: Ответ СДЭК, статус: {r.status_code}")
+            
+            if r.status_code == 401:
+                # Пробуем песочницу
+                url = CDEK_API_URL_SANDBOX + 'orders'
+                r = requests.post(url, headers=headers, json=cdek_order_data, timeout=30)
+                print(f"DEBUG: Ответ СДЭК (sandbox), статус: {r.status_code}")
+            
+            # Статусы 200, 201, 202 - успешные (202 = Accepted - заказ принят, но может быть еще в обработке)
+            if r.status_code not in [200, 201, 202]:
+                error_text = r.text[:1000] if r.text else 'Неизвестная ошибка'
+                print(f"DEBUG: Ошибка создания заказа СДЭК: {r.status_code}")
+                print(f"DEBUG: Полный текст ошибки: {error_text}")
+                try:
+                    error_json = r.json()
+                    print(f"DEBUG: JSON ошибки: {json.dumps(error_json, ensure_ascii=False, indent=2)}")
+                    # Извлекаем понятное сообщение об ошибке
+                    if isinstance(error_json, dict):
+                        error_message = error_json.get('message') or error_json.get('error') or error_json.get('error_description') or error_text
+                    else:
+                        error_message = error_text
+                except:
+                    error_message = error_text
+                
+                return jsonify({
+                    'error': f'Ошибка создания заказа в СДЭК (код {r.status_code})',
+                    'details': error_message,
+                    'full_response': error_text[:500]  # Первые 500 символов для отладки
+                }), r.status_code
+            
+            cdek_response = r.json()
+            print(f"DEBUG: Ответ СДЭК: {json.dumps(cdek_response, ensure_ascii=False, indent=2)}")
+            
+            # Извлекаем номер отслеживания из ответа
+            # API CDEK может возвращать данные в разных форматах
+            tracking_number = None
+            
+            # Вариант 1: entity.cdek_number или entity.number
+            if 'entity' in cdek_response:
+                entity = cdek_response['entity']
+                if isinstance(entity, dict):
+                    tracking_number = entity.get('cdek_number') or entity.get('number') or entity.get('tracking_number')
+                elif isinstance(entity, list) and len(entity) > 0:
+                    # Если entity - массив, берем первый элемент
+                    first_entity = entity[0]
+                    if isinstance(first_entity, dict):
+                        tracking_number = first_entity.get('cdek_number') or first_entity.get('number') or first_entity.get('tracking_number')
+            
+            # Вариант 2: напрямую в корне ответа
+            if not tracking_number:
+                tracking_number = cdek_response.get('cdek_number') or cdek_response.get('number') or cdek_response.get('tracking_number')
+            
+            # Вариант 3: в requests (если ответ в формате с requests)
+            if not tracking_number and 'requests' in cdek_response:
+                requests_list = cdek_response['requests']
+                if isinstance(requests_list, list) and len(requests_list) > 0:
+                    first_request = requests_list[0]
+                    if isinstance(first_request, dict):
+                        entity = first_request.get('entity')
+                        if isinstance(entity, dict):
+                            tracking_number = entity.get('cdek_number') or entity.get('number') or entity.get('tracking_number')
+            
+            print(f"DEBUG: Извлеченный номер отслеживания: {tracking_number}")
+            
+            # Если статус 202 (Accepted) и нет номера отслеживания, но есть UUID - 
+            # заказ принят, но еще обрабатывается. Номер отслеживания будет доступен позже.
+            cdek_uuid = None
+            if r.status_code == 202:
+                if 'entity' in cdek_response:
+                    entity = cdek_response['entity']
+                    if isinstance(entity, dict):
+                        cdek_uuid = entity.get('uuid')
+                        print(f"DEBUG: Заказ принят (202), UUID: {cdek_uuid}, но номер отслеживания еще не доступен")
+                    elif isinstance(entity, list) and len(entity) > 0:
+                        first_entity = entity[0]
+                        if isinstance(first_entity, dict):
+                            cdek_uuid = first_entity.get('uuid')
+                            print(f"DEBUG: Заказ принят (202), UUID: {cdek_uuid}, но номер отслеживания еще не доступен")
+            
+            # Сохраняем номер отслеживания, UUID и габариты в наш заказ
+            # Сначала получаем UUID из ответа, если есть
+            cdek_order_uuid = None
+            if 'entity' in cdek_response:
+                entity = cdek_response['entity']
+                if isinstance(entity, dict):
+                    cdek_order_uuid = entity.get('uuid')
+                elif isinstance(entity, list) and len(entity) > 0:
+                    first_entity = entity[0]
+                    if isinstance(first_entity, dict):
+                        cdek_order_uuid = first_entity.get('uuid')
+            
+            if tracking_number or cdek_order_uuid:
+                conn = get_db_connection()
+                cursor = conn.cursor()
+                
+                # Сохраняем номер отслеживания и UUID
+                if tracking_number and cdek_order_uuid:
+                    cursor.execute('''
+                        UPDATE orders 
+                        SET tracking_number = ?, delivery_address = COALESCE(delivery_address, '') || ' | CDEK_UUID: ' || ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                    ''', (tracking_number, cdek_order_uuid, order_id))
+                elif tracking_number:
+                    cursor.execute('''
+                        UPDATE orders 
+                        SET tracking_number = ?, updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                    ''', (tracking_number, order_id))
+                elif cdek_order_uuid:
+                    # Сохраняем только UUID, если tracking_number еще нет
+                    cursor.execute('''
+                        UPDATE orders 
+                        SET delivery_address = COALESCE(delivery_address, '') || ' | CDEK_UUID: ' || ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                    ''', (cdek_order_uuid, order_id))
+                
+                # Сохраняем габариты в поле delivery_address или в notes (временно)
+                # В будущем можно добавить отдельные поля для габаритов
+                dimensions_str = f"{length}x{width}x{height} см, {weight} кг"
+                cursor.execute('''
+                    UPDATE orders 
+                    SET delivery_address = COALESCE(delivery_address, '') || ' | Габариты: ' || ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                ''', (dimensions_str, order_id))
+                
+                conn.commit()
+                conn.close()
+                print(f"DEBUG: Номер отслеживания {tracking_number} и габариты сохранены в заказ {order_id}")
+            
+            # Подготавливаем ответ
+            response_data = {
+                'success': True,
+                'order_id': order_id,
+                'tracking_number': tracking_number,
+                'cdek_response': cdek_response
+            }
+            
+            # Добавляем UUID если есть
+            if 'entity' in cdek_response:
+                entity = cdek_response['entity']
+                if isinstance(entity, dict):
+                    response_data['cdek_order_uuid'] = entity.get('uuid')
+                elif isinstance(entity, list) and len(entity) > 0:
+                    first_entity = entity[0]
+                    if isinstance(first_entity, dict):
+                        response_data['cdek_order_uuid'] = first_entity.get('uuid')
+            
+            # Если tracking_number не найден, добавляем предупреждение
+            if not tracking_number:
+                if r.status_code == 202 and cdek_uuid:
+                    response_data['warning'] = f'Заказ CDEK принят (UUID: {cdek_uuid}), но номер отслеживания еще не доступен. Заказ находится в обработке. Попробуйте обновить статус позже.'
+                    response_data['cdek_uuid'] = cdek_uuid
+                    response_data['status'] = 'accepted'
+                    print(f"INFO: Заказ CDEK принят (202), UUID: {cdek_uuid}, но номер отслеживания еще не доступен")
+                else:
+                    response_data['warning'] = 'Номер отслеживания не найден в ответе CDEK. Проверьте консоль сервера для деталей.'
+                    print(f"WARNING: Номер отслеживания не найден в ответе CDEK для заказа {order_id}")
+                    print(f"Структура ответа: {json.dumps(cdek_response, ensure_ascii=False, indent=2)}")
+            
+            return jsonify(response_data)
+            
+        except requests.exceptions.RequestException as e:
+            print(f"DEBUG: Ошибка запроса к СДЭК: {e}")
+            return jsonify({
+                'error': f'Ошибка при запросе к API СДЭК: {str(e)}'
+            }), 500
+        
+    except Exception as e:
+        print(f"Ошибка API create CDEK order: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/cdek/print-label/<int:order_id>', methods=['GET'])
+def api_cdek_print_label(order_id):
+    """Получение этикетки СДЭК для печати через API CDEK"""
+    try:
+        import requests
+        import re
+        
+        # Получаем данные заказа
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT o.*, 
+                   c.full_name, c.phone, c.sdek, c.address,
+                   co.name as country_name
+            FROM orders o
+            LEFT JOIN contractors c ON o.contractor_id = c.id
+            LEFT JOIN countries co ON c.country_id = co.id
+            WHERE o.id = ?
+        ''', (order_id,))
+        
+        order_row = cursor.fetchone()
+        if not order_row:
+            conn.close()
+            return jsonify({'error': 'Заказ не найден'}), 404
+        
+        # Преобразуем Row в dict
+        if hasattr(order_row, 'keys'):
+            order = dict(order_row)
+        else:
+            columns = [desc[0] for desc in cursor.description]
+            order = dict(zip(columns, order_row))
+        
+        conn.close()
+        
+        tracking_number = order.get('tracking_number', '')
+        delivery_address = order.get('delivery_address', '')
+        
+        # Извлекаем UUID из delivery_address, если сохранен
+        cdek_uuid = None
+        if delivery_address and 'CDEK_UUID:' in delivery_address:
+            uuid_match = re.search(r'CDEK_UUID:\s*([a-f0-9\-]+)', delivery_address, re.IGNORECASE)
+            if uuid_match:
+                cdek_uuid = uuid_match.group(1)
+        
+        # Если нет UUID и нет tracking_number - возвращаем ошибку
+        if not tracking_number and not cdek_uuid:
+            return jsonify({'error': 'У заказа нет номера отслеживания СДЭК или UUID заказа'}), 400
+        
+        # Пытаемся получить этикетку через CDEK API
+        # Если есть UUID - используем его, иначе tracking_number
+        order_identifier = cdek_uuid if cdek_uuid else tracking_number
+        
+        # Получаем токен авторизации
+        token = get_cdek_access_token()
+        if not token:
+            # Если не удалось получить токен, используем HTML генерацию
+            print("Не удалось получить токен CDEK, используем HTML генерацию")
+            label_html = generate_cdek_label_html(order)
+            return label_html, 200, {'Content-Type': 'text/html; charset=utf-8'}
+        
+        # Пробуем получить этикетку через CDEK API
+        # CDEK API v2: POST /orders/{uuid}/labels или GET для получения информации
+        # Используем endpoint для получения информации о заказе, затем этикетки
+        headers = {
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json'
+        }
+        
+        # Сначала получаем информацию о заказе по tracking_number или UUID
+        if cdek_uuid:
+            # Используем UUID для получения этикетки
+            url = CDEK_API_URL + f'orders/{cdek_uuid}'
+            try:
+                r = requests.get(url, headers=headers, timeout=30)
+                if r.status_code == 401:
+                    url = CDEK_API_URL_SANDBOX + f'orders/{cdek_uuid}'
+                    r = requests.get(url, headers=headers, timeout=30)
+                
+                if r.status_code == 200:
+                    order_info = r.json()
+                    # Получаем этикетку
+                    label_url = CDEK_API_URL + f'orders/{cdek_uuid}/labels'
+                    try:
+                        label_r = requests.post(label_url, headers=headers, json={'format': 'A6'}, timeout=30)
+                        if label_r.status_code == 401:
+                            label_url = CDEK_API_URL_SANDBOX + f'orders/{cdek_uuid}/labels'
+                            label_r = requests.post(label_url, headers=headers, json={'format': 'A6'}, timeout=30)
+                        
+                        if label_r.status_code == 200:
+                            # CDEK возвращает PDF в base64 или как бинарные данные
+                            content_type = label_r.headers.get('Content-Type', '')
+                            if 'application/pdf' in content_type:
+                                from flask import Response
+                                return Response(
+                                    label_r.content,
+                                    mimetype='application/pdf',
+                                    headers={'Content-Disposition': f'inline; filename=cdek_label_{order_id}.pdf'}
+                                )
+                            elif 'application/json' in content_type:
+                                # Возможно, это base64 строка
+                                label_data = label_r.json()
+                                if 'entity' in label_data and isinstance(label_data['entity'], list):
+                                    for item in label_data['entity']:
+                                        if 'url' in item:
+                                            # Если есть URL, редиректим на него
+                                            return redirect(item['url'])
+                                        elif 'base64' in item:
+                                            import base64
+                                            pdf_data = base64.b64decode(item['base64'])
+                                            from flask import Response
+                                            return Response(
+                                                pdf_data,
+                                                mimetype='application/pdf',
+                                                headers={'Content-Disposition': f'inline; filename=cdek_label_{order_id}.pdf'}
+                                            )
+                    except Exception as e:
+                        print(f"Ошибка получения этикетки через API: {e}")
+            except Exception as e:
+                print(f"Ошибка получения информации о заказе через API: {e}")
+        
+        # Если не удалось получить через API, используем HTML генерацию
+        print("Используем HTML генерацию этикетки")
+        label_html = generate_cdek_label_html(order)
+        return label_html, 200, {'Content-Type': 'text/html; charset=utf-8'}
+        
+    except Exception as e:
+        print(f"Ошибка генерации бланка СДЭК: {e}")
+        import traceback
+        traceback.print_exc()
+        # В случае ошибки возвращаем HTML версию
+        try:
+            label_html = generate_cdek_label_html(order)
+            return label_html, 200, {'Content-Type': 'text/html; charset=utf-8'}
+        except:
+            return jsonify({'error': str(e)}), 500
+
+def generate_cdek_label_html(order):
+    """Генерация HTML бланка СДЭК 150x100мм для печати"""
+    import datetime
+    
+    tracking_number = order.get('tracking_number', '')
+    recipient_name = order.get('full_name', '')
+    recipient_phone = order.get('phone', '')
+    recipient_address = order.get('sdek', '')
+    
+    # Извлекаем номер из tracking_number (например, из "10180308568" берем последние 4 цифры)
+    order_number = tracking_number[-4:] if len(tracking_number) >= 4 else tracking_number
+    
+    # Получаем габариты из delivery_address (если сохранены)
+    import re
+    dimensions = '—'
+    weight_str = '0.00'
+    if order.get('delivery_address') and 'Габариты:' in order.get('delivery_address', ''):
+        try:
+            dims_match = re.search(r'Габариты:\s*([\d.]+)x([\d.]+)x([\d.]+)\s*см,\s*([\d.]+)\s*кг', order.get('delivery_address', ''))
+            if dims_match:
+                dimensions = f"{dims_match.group(1)} х {dims_match.group(2)} х {dims_match.group(3)}"
+                weight_str = dims_match.group(4)
+        except:
+            pass
+    
+    # Форматируем дату
+    now = datetime.datetime.now()
+    date_str = now.strftime('%d.%m.%Y %H:%M:%S')
+    
+    # Генерируем штрих-код (используем номер отслеживания)
+    # Для реального штрих-кода нужна библиотека, пока используем текст
+    barcode_text = tracking_number
+    
+    html = f'''<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Бланк СДЭК - {tracking_number}</title>
+    <style>
+        @page {{
+            size: 100mm 150mm; /* Ширина x Высота */
+            margin: 0;
+        }}
+        body {{
+            width: 100mm;
+            height: 150mm;
+            margin: 0;
+            padding: 3mm;
+            font-family: Arial, sans-serif;
+            font-size: 10pt;
+            box-sizing: border-box;
+        }}
+        .label-container {{
+            width: 100%;
+            height: 100%;
+            border: 1px solid #000;
+            padding: 2mm;
+            box-sizing: border-box;
+        }}
+        .header {{
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            margin-bottom: 3mm;
+        }}
+        .barcode-vertical {{
+            writing-mode: vertical-lr;
+            text-orientation: upright;
+            font-size: 8pt;
+            font-weight: bold;
+            letter-spacing: 2px;
+        }}
+        .order-number {{
+            font-size: 24pt;
+            font-weight: bold;
+        }}
+        .section {{
+            margin-bottom: 3mm;
+        }}
+        .section-title {{
+            font-weight: bold;
+            margin-bottom: 1mm;
+            font-size: 9pt;
+        }}
+        .section-content {{
+            font-size: 8pt;
+            line-height: 1.3;
+        }}
+        .package-info {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 5mm;
+            margin: 2mm 0;
+            font-size: 8pt;
+        }}
+        .package-info span {{
+            margin-right: 3mm;
+        }}
+        .barcode-horizontal {{
+            text-align: center;
+            margin: 2mm 0;
+            font-size: 12pt;
+            font-weight: bold;
+            letter-spacing: 1px;
+            border: 1px solid #000;
+            padding: 2mm;
+        }}
+        .footer {{
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-end;
+            margin-top: 2mm;
+            font-size: 7pt;
+        }}
+        .cdek-logo {{
+            font-weight: bold;
+            font-size: 10pt;
+        }}
+    </style>
+</head>
+<body>
+    <div class="label-container">
+        <div class="header">
+            <div class="barcode-vertical">{barcode_text}</div>
+            <div class="order-number">{order_number}</div>
+        </div>
+        
+        <div class="section">
+            <div class="section-title">Получатель</div>
+            <div class="section-content">
+                {recipient_address}<br>
+                Тел. {recipient_phone}<br>
+                {recipient_name} (CDEK ID)
+            </div>
+        </div>
+        
+        <div class="section">
+            <div class="section-title">Отправитель</div>
+            <div class="section-content">
+                Санкт-Петербург<br>
+                "БУБОРГ" ОБЩЕСТВО С ОГРАНИЧЕННОЙ ОТВЕТСТВЕННОСТЬЮ
+            </div>
+        </div>
+        
+        <div class="section">
+            <div class="package-info">
+                <span>№ места 1</span>
+                <span>Всего мест 1</span>
+                <span>Вес, кг {weight_str}</span>
+                <span>Габариты, см {dimensions}</span>
+                <span>Тариф Посылка склад-склад</span>
+            </div>
+        </div>
+        
+        <div class="section">
+            <div class="section-content">
+                № ИМ {tracking_number}
+            </div>
+            <div class="barcode-horizontal">
+                [ITM]{barcode_text}
+            </div>
+            <div class="section-content">
+                ПВЗ {recipient_address}
+            </div>
+        </div>
+        
+        <div class="footer">
+            <div>{date_str} NewSelfcare</div>
+            <div class="cdek-logo">СДЭК</div>
+        </div>
+    </div>
+</body>
+</html>'''
+    
+    return html
+
+@app.route('/api/tracking/check-all', methods=['POST'])
+def api_tracking_check_all():
+    """Автоматическая проверка статусов всех активных заказов (вызывается каждый час)"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем все заказы со статусами от "Готов к отправке" по "Доставлен" с номерами отслеживания
+        # Проверяем только те, которые еще не получены покупателем
+        # Заказы со статусом "Получен" уже доставлены и не требуют проверки
+        cursor.execute('''
+            SELECT id, tracking_number, status
+            FROM orders
+            WHERE tracking_number IS NOT NULL 
+              AND tracking_number != ''
+              AND status IN ('Готов к отправке', 'В пути', 'Доставлен')
+        ''')
+        
+        active_orders = cursor.fetchall()
+        conn.close()
+        
+        checked_count = 0
+        updated_count = 0
+        
+        for order in active_orders:
+            order_id = order[0]
+            tracking_number = order[1]
+            
+            if tracking_number:
+                # Вызываем напрямую функцию проверки через внутренний запрос
+                with app.test_request_context(f'/api/tracking?number={tracking_number}&order_id={order_id}'):
+                    response = api_tracking()
+                    if hasattr(response, 'get_json'):
+                        data = response.get_json()
+                        if data.get('status_changed'):
+                            updated_count += 1
+                checked_count += 1
+        
+        return jsonify({
+            'success': True,
+            'checked': checked_count,
+            'updated': updated_count
+        })
+        
+    except Exception as e:
+        print(f"Ошибка API check all tracking: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+# ==================== API ENDPOINTS ДЛЯ ПОСТАВОК ====================
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+@app.route('/api/orders/<int:order_id>', methods=['PUT'])
+def api_update_order(order_id):
+    """Обновить заказ (поддерживает частичное обновление)"""
+    try:
+        data = request.get_json()
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Подготавливаем поля для обновления (только те, что переданы)
+        update_fields = []
+        update_values = []
+        
+        if 'contractor_id' in data:
+            update_fields.append('contractor_id = ?')
+            update_values.append(data.get('contractor_id'))
+        
+        if 'status' in data:
+            update_fields.append('status = ?')
+            update_values.append(data.get('status'))
+        
+        if 'payment_status' in data:
+            new_payment_status = data.get('payment_status')
+            update_fields.append('payment_status = ?')
+            update_values.append(new_payment_status)
+            
+            # Если статус оплаты меняется на "Полностью", автоматически обнуляем задолженность
+            if new_payment_status == 'Полностью':
+                # Проверяем текущий статус оплаты
+                cursor.execute('SELECT payment_status FROM orders WHERE id = ?', (order_id,))
+                old_payment_status_row = cursor.fetchone()
+                old_payment_status = None
+                if old_payment_status_row:
+                    if hasattr(old_payment_status_row, 'keys'):
+                        old_payment_status = old_payment_status_row['payment_status'] if 'payment_status' in old_payment_status_row.keys() else None
+                    else:
+                        old_payment_status = old_payment_status_row[0] if len(old_payment_status_row) > 0 else None
+                
+                # Если статус действительно меняется на "Полностью", обнуляем owed_amount и очищаем payment_date
+                if old_payment_status != 'Полностью':
+                    update_fields.append('owed_amount = ?')
+                    update_values.append(0)
+                    # Очищаем дату погашения, так как заказ полностью оплачен
+                    update_fields.append('payment_date = ?')
+                    update_values.append('')
+                    print(f"DEBUG: Заказ {order_id}: статус оплаты изменен на 'Полностью', обнуляем owed_amount и очищаем payment_date")
+        
+        if 'delivery_status' in data:
+            update_fields.append('delivery_status = ?')
+            update_values.append(data.get('delivery_status'))
+        
+        if 'total_amount' in data:
+            update_fields.append('total_amount = ?')
+            update_values.append(data.get('total_amount'))
+        
+        if 'quantity' in data:
+            update_fields.append('quantity = ?')
+            update_values.append(data.get('quantity', 0))
+        
+        if 'tracking_number' in data:
+            update_fields.append('tracking_number = ?')
+            update_values.append(data.get('tracking_number'))
+        
+        if 'delivery_address' in data:
+            update_fields.append('delivery_address = ?')
+            update_values.append(data.get('delivery_address'))
+        
+        if 'notes' in data:
+            update_fields.append('notes = ?')
+            update_values.append(data.get('notes'))
+        
+        is_completed_changed = False
+        is_completed_new_value = None
+        if 'is_completed' in data:
+            # Получаем текущее значение is_completed
+            cursor.execute('SELECT is_completed FROM orders WHERE id = ?', (order_id,))
+            current_order = cursor.fetchone()
+            current_is_completed = current_order['is_completed'] if current_order else 0
+            
+            is_completed_new_value = 1 if data.get('is_completed') else 0
+            is_completed_changed = (current_is_completed != is_completed_new_value)
+            
+            update_fields.append('is_completed = ?')
+            update_values.append(is_completed_new_value)
+        
+        if 'has_problem' in data:
+            update_fields.append('has_problem = ?')
+            update_values.append(1 if data.get('has_problem') else 0)
+        
+        if 'problem_description' in data:
+            update_fields.append('problem_description = ?')
+            update_values.append(data.get('problem_description', ''))
+        
+        if 'payment_date' in data:
+            update_fields.append('payment_date = ?')
+            update_values.append(data.get('payment_date', ''))
+        
+        if 'owed_amount' in data:
+            update_fields.append('owed_amount = ?')
+            update_values.append(data.get('owed_amount', 0))
+        
+        if 'item_number' in data:
+            new_item_number = data.get('item_number', '')
+            new_contractor_id = data.get('contractor_id') or None
+            
+            # Получаем текущий contractor_id если не передан
+            if new_contractor_id is None:
+                cursor.execute('SELECT contractor_id FROM orders WHERE id = ?', (order_id,))
+                current_order = cursor.fetchone()
+                if current_order:
+                    new_contractor_id = current_order['contractor_id'] if hasattr(current_order, 'keys') else current_order[0]
+            
+            # Проверка уникальности item_number для данного contractor_id
+            if new_contractor_id and new_item_number:
+                cursor.execute('''
+                    SELECT id FROM orders 
+                    WHERE contractor_id = ? AND item_number = ? AND id != ?
+                    LIMIT 1
+                ''', (new_contractor_id, new_item_number, order_id))
+                existing = cursor.fetchone()
+                if existing:
+                    conn.close()
+                    return jsonify({
+                        'error': f'Заказ с номером сделки "{new_item_number}" для данного контрагента уже существует (ID: {existing["id"] if hasattr(existing, "keys") else existing[0]})'
+                    }), 400
+            
+            update_fields.append('item_number = ?')
+            update_values.append(new_item_number)
+        
+        if 'ucoin_order_id' in data:
+            update_fields.append('ucoin_order_id = ?')
+            update_values.append(data.get('ucoin_order_id', ''))
+        
+        if 'linked_order_id' in data:
+            linked_order_id = data.get('linked_order_id')
+            # Проверяем, что связанный заказ существует и не является самим собой
+            if linked_order_id and linked_order_id == order_id:
+                conn.close()
+                return jsonify({'error': 'Заказ не может быть связан сам с собой'}), 400
+            
+            # Если linked_order_id передан как пустая строка или null, устанавливаем NULL
+            if linked_order_id == '' or linked_order_id is None:
+                update_fields.append('linked_order_id = NULL')
+            else:
+                # Проверяем существование связанного заказа
+                cursor.execute('SELECT id FROM orders WHERE id = ?', (linked_order_id,))
+                if not cursor.fetchone():
+                    conn.close()
+                    return jsonify({'error': f'Связанный заказ #{linked_order_id} не найден'}), 400
+                
+                update_fields.append('linked_order_id = ?')
+                update_values.append(linked_order_id)
+        
+        # Если updated_at передан вручную (для OLDORDER), используем его, иначе обновляем автоматически
+        if 'updated_at' in data:
+            update_fields.append('updated_at = ?')
+            update_values.append(data.get('updated_at'))
+        else:
+            # Добавляем updated_at автоматически только если он не был передан вручную
+            update_fields.append('updated_at = CURRENT_TIMESTAMP')
+        
+        if not update_fields:
+            conn.close()
+            return jsonify({'error': 'Нет полей для обновления'}), 400
+        
+        # Получаем старые значения статусов ПЕРЕД обновлением для создания уведомлений
+        old_status = None
+        old_delivery_status = None
+        if 'status' in data or 'delivery_status' in data:
+            cursor.execute('SELECT status, delivery_status FROM orders WHERE id = ?', (order_id,))
+            old_row = cursor.fetchone()
+            if old_row:
+                if hasattr(old_row, 'keys'):
+                    old_status = old_row['status'] if 'status' in old_row.keys() else None
+                    old_delivery_status = old_row['delivery_status'] if 'delivery_status' in old_row.keys() else None
+                else:
+                    old_status = old_row[0] if len(old_row) > 0 else None
+                    old_delivery_status = old_row[1] if len(old_row) > 1 else None
+        
+        # Добавляем order_id в конец для WHERE
+        update_values.append(order_id)
+        
+        # Выполняем обновление
+        query = f"UPDATE orders SET {', '.join(update_fields)} WHERE id = ?"
+        cursor.execute(query, update_values)
+        
+        # Если изменился payment_status или owed_amount - пересчитываем комиссию для всех позиций заказа
+        if 'payment_status' in data or 'owed_amount' in data:
+            # Получаем актуальные данные заказа после обновления
+            cursor.execute('''
+                SELECT total_amount, owed_amount, payment_status
+                FROM orders
+                WHERE id = ?
+            ''', (order_id,))
+            updated_order = cursor.fetchone()
+            
+            if updated_order:
+                if hasattr(updated_order, 'keys'):
+                    total_amount = float(updated_order['total_amount'] if 'total_amount' in updated_order.keys() and updated_order['total_amount'] else 0)
+                    owed_amount = float(updated_order['owed_amount'] if 'owed_amount' in updated_order.keys() and updated_order['owed_amount'] else 0)
+                    payment_status = updated_order['payment_status'] if 'payment_status' in updated_order.keys() and updated_order['payment_status'] else ''
+                else:
+                    total_amount = float(updated_order[0] or 0) if len(updated_order) > 0 else 0
+                    owed_amount = float(updated_order[1] or 0) if len(updated_order) > 1 else 0
+                    payment_status = updated_order[2] if len(updated_order) > 2 else ''
+                
+                # Рассчитываем долю оплаты
+                paid_ratio = 1.0
+                if payment_status == 'Полностью' or (total_amount > 0 and owed_amount == 0):
+                    paid_ratio = 1.0
+                elif total_amount > 0 and owed_amount > 0:
+                    paid_amount = total_amount - owed_amount
+                    paid_ratio = paid_amount / total_amount if total_amount > 0 else 0.0
+                    paid_ratio = max(0.0, min(1.0, paid_ratio))
+                
+                # Получаем все позиции заказа с комиссионными поставками
+                cursor.execute('''
+                    SELECT oi.id, oi.total_price, oi.supply_id, s.commission_percent
+                    FROM order_items oi
+                    INNER JOIN supplies s ON oi.supply_id = s.ROWID
+                    WHERE oi.order_id = ? AND s.is_commission = 1 AND s.commission_percent > 0
+                ''', (order_id,))
+                items = cursor.fetchall()
+                
+                # Пересчитываем комиссию для каждой позиции
+                for item in items:
+                    if hasattr(item, 'keys'):
+                        item_id = item['id']
+                        item_total_price = float(item['total_price'] or 0)
+                        commission_percent = float(item['commission_percent'] or 0)
+                    else:
+                        item_id = item[0]
+                        item_total_price = float(item[1] or 0) if len(item) > 1 else 0
+                        commission_percent = float(item[3] or 0) if len(item) > 3 else 0
+                    
+                    # Пересчитываем комиссию от оплаченной части
+                    paid_amount_for_item = item_total_price * paid_ratio
+                    new_commission_share = paid_amount_for_item * (commission_percent / 100)
+                    
+                    cursor.execute('''
+                        UPDATE order_items
+                        SET commission_share = ?
+                        WHERE id = ?
+                    ''', (new_commission_share, item_id))
+                    
+                    print(f"DEBUG: Пересчитана комиссия для item_id={item_id}: {commission_percent}% от {paid_amount_for_item:.2f} (оплачено {paid_ratio*100:.1f}% от {item_total_price}) = {new_commission_share:.2f}")
+        
+        # Если статус оплаты изменился на "Полностью", пересчитываем даты для всех связанных поставок
+        if 'payment_status' in data and data['payment_status'] == 'Полностью':
+            # Получаем все уникальные supply_id из order_items этого заказа
+            cursor.execute('''
+                SELECT DISTINCT oi.supply_id
+                FROM order_items oi
+                WHERE oi.order_id = ? AND oi.supply_id IS NOT NULL
+            ''', (order_id,))
+            supply_ids = cursor.fetchall()
+            
+            # Пересчитываем даты для каждой поставки
+            for supply_row in supply_ids:
+                supply_id = supply_row[0] if hasattr(supply_row, '__getitem__') else supply_row['supply_id']
+                if supply_id:
+                    calculate_supply_dates_auto(supply_id)
+        
+        # Автоматически устанавливаем срок хранения при статусе "Доставлен"
+        new_status = data.get('status') if 'status' in data else None
+        if new_status == 'Доставлен' and new_status != old_status:
+            # Проверяем, не установлен ли уже storage_period
+            cursor.execute('SELECT storage_period FROM orders WHERE id = ?', (order_id,))
+            current_storage = cursor.fetchone()
+            current_storage_period = None
+            if current_storage:
+                if hasattr(current_storage, 'keys'):
+                    current_storage_period = current_storage['storage_period'] if 'storage_period' in current_storage.keys() else None
+                else:
+                    current_storage_period = current_storage[0] if len(current_storage) > 0 else None
+            
+            # Если срок хранения не установлен, устанавливаем его (дата доставки + 7 дней)
+            if not current_storage_period:
+                # Получаем дату доставки (status_date - когда статус изменился на "Доставлен")
+                cursor.execute('SELECT status_date FROM orders WHERE id = ?', (order_id,))
+                status_date_row = cursor.fetchone()
+                delivery_date = None
+                
+                if status_date_row:
+                    if hasattr(status_date_row, 'keys'):
+                        status_date_str = status_date_row['status_date'] if 'status_date' in status_date_row.keys() else None
+                    else:
+                        status_date_str = status_date_row[0] if len(status_date_row) > 0 else None
+                    
+                    if status_date_str:
+                        try:
+                            if isinstance(status_date_str, str):
+                                delivery_date = datetime.datetime.strptime(status_date_str[:10], '%Y-%m-%d').date()
+                            else:
+                                delivery_date = status_date_str
+                        except:
+                            pass
+                
+                # Если не удалось определить дату доставки, используем сегодня (fallback)
+                if not delivery_date:
+                    delivery_date = datetime.date.today()
+                    print(f"DEBUG: Не удалось определить дату доставки для заказа {order_id}, используем сегодня")
+                
+                # Срок хранения = дата доставки + 7 дней
+                storage_deadline = (delivery_date + datetime.timedelta(days=7)).strftime('%Y-%m-%d')
+                cursor.execute('UPDATE orders SET storage_period = ? WHERE id = ?', (storage_deadline, order_id))
+                print(f"DEBUG: Установлен срок хранения для заказа {order_id}: {storage_deadline} (дата доставки {delivery_date} + 7 дней)")
+        
+        # При изменении статуса на "Получен" удаляем уведомления о сроке хранения и очищаем срок хранения
+        if new_status == 'Получен' and new_status != old_status:
+            cursor.execute('''
+                DELETE FROM order_notifications 
+                WHERE order_id = ? AND message LIKE '%срок хранения%'
+            ''', (order_id,))
+            # Очищаем срок хранения, так как заказ уже получен
+            cursor.execute('''
+                UPDATE orders SET storage_period = NULL WHERE id = ?
+            ''', (order_id,))
+            print(f"DEBUG: Удалены уведомления о сроке хранения и очищен срок хранения для заказа {order_id}")
+        
+        conn.commit()
+        
+        # Отслеживание результата напоминаний: если заказ помечен как завершенный
+        if is_completed_changed and is_completed_new_value == 1:
+            # Получаем contractor_id заказа
+            cursor.execute('SELECT contractor_id FROM orders WHERE id = ?', (order_id,))
+            order_contractor = cursor.fetchone()
+            if order_contractor:
+                contractor_id = order_contractor['contractor_id'] if hasattr(order_contractor, 'keys') else order_contractor[0]
+                
+                if contractor_id:
+                    # Находим последнее активное напоминание для этого контрагента без order_id_after_reminder
+                    cursor.execute('''
+                        SELECT id, reminder_date
+                        FROM reminder_history
+                        WHERE contractor_id = ?
+                        AND is_active = 1
+                        AND order_id_after_reminder IS NULL
+                        ORDER BY reminder_date DESC
+                        LIMIT 1
+                    ''', (contractor_id,))
+                    
+                    reminder = cursor.fetchone()
+                    if reminder:
+                        reminder_id = reminder['id'] if hasattr(reminder, 'keys') else reminder[0]
+                        reminder_date = reminder['reminder_date'] if hasattr(reminder, 'keys') else reminder[1]
+                        
+                        # Проверяем, что заказ создан после напоминания
+                        cursor.execute('''
+                            SELECT created_at FROM orders WHERE id = ?
+                        ''', (order_id,))
+                        order_created = cursor.fetchone()
+                        if order_created:
+                            order_created_at = order_created['created_at'] if hasattr(order_created, 'keys') else order_created[0]
+                            
+                            # Если заказ создан после напоминания, обновляем reminder_history
+                            if order_created_at and reminder_date and order_created_at >= reminder_date:
+                                cursor.execute('''
+                                    UPDATE reminder_history
+                                    SET order_id_after_reminder = ?,
+                                        came_after_reminder = 1
+                                    WHERE id = ?
+                                ''', (order_id, reminder_id))
+                                conn.commit()
+                                print(f"DEBUG: Обновлено напоминание {reminder_id} для контрагента {contractor_id}: заказ {order_id} создан после напоминания")
+        
+        # Создаем уведомление при изменении статуса на "Доставлен" или "Получен"
+        new_delivery_status = data.get('delivery_status') if 'delivery_status' in data else None
+        
+        if new_status and new_status in ['Доставлен', 'Получен'] and new_status != old_status:
+            # Проверяем, есть ли таблица order_notifications
+            cursor.execute('''
+                SELECT name FROM sqlite_master 
+                WHERE type='table' AND name='order_notifications'
+            ''')
+            table_exists = cursor.fetchone()
+            
+            if not table_exists:
+                # Создаем таблицу если её нет
+                cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS order_notifications (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        order_id INTEGER,
+                        supply_id INTEGER,
+                        notification_type TEXT,
+                        status_from TEXT,
+                        status_to TEXT,
+                        delivery_status_from TEXT,
+                        delivery_status_to TEXT,
+                        message TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        is_read INTEGER DEFAULT 0,
+                        FOREIGN KEY (order_id) REFERENCES orders (id)
+                    )
+                ''')
+                conn.commit()
+            
+            # Получаем информацию о заказе для уведомления
+            cursor.execute('''
+                SELECT o.item_number, c.login as contractor_name
+                FROM orders o
+                LEFT JOIN contractors c ON o.contractor_id = c.id
+                WHERE o.id = ?
+            ''', (order_id,))
+            order_info = cursor.fetchone()
+            
+            contractor_name = 'Неизвестный'
+            item_number = f'#{order_id}'
+            if order_info:
+                if hasattr(order_info, 'keys'):
+                    item_number = order_info['item_number'] if 'item_number' in order_info.keys() and order_info['item_number'] else item_number
+                    contractor_name = order_info['contractor_name'] if 'contractor_name' in order_info.keys() and order_info['contractor_name'] else contractor_name
+                else:
+                    item_number = order_info[0] or item_number
+                    contractor_name = order_info[1] or contractor_name
+            
+            # Формируем сообщение
+            message = f"Заказ {item_number} ({contractor_name}): статус изменен"
+            if old_status != new_status:
+                message += f" с '{old_status or 'неизвестно'}' на '{new_status}'"
+            
+            # Создаем уведомление
+            cursor.execute('''
+                INSERT INTO order_notifications 
+                (order_id, status_from, status_to, delivery_status_from, delivery_status_to, message)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (order_id, old_status, new_status, old_delivery_status, new_delivery_status, message))
+            conn.commit()
+            print(f"DEBUG: Уведомление создано в api_update_order для заказа {order_id}: {message}")
+        
+        # КРИТИЧНО: После обновления загружаем полные данные заказа из БД и возвращаем их
+        # чтобы фронтенд получил актуальные данные
+        cursor.execute('''
+            SELECT o.*, 
+                   c.id as contractor_id,
+                   c.login as contractor_name,
+                   c.full_name as contractor_full_name,
+                   c.avatar_url as contractor_avatar,
+                   tp.logo_url as trading_platform_logo
+            FROM orders o
+            LEFT JOIN contractors c ON o.contractor_id = c.id
+            LEFT JOIN trading_platforms tp ON c.trading_platform_id = tp.id
+            WHERE o.id = ?
+        ''', (order_id,))
+        
+        row = cursor.fetchone()
+        if row:
+            # Безопасное преобразование Row в dict
+            if hasattr(row, 'keys'):
+                order = dict(row)
+            else:
+                # Если это tuple, преобразуем в dict по именам колонок
+                columns = [desc[0] for desc in cursor.description]
+                order = dict(zip(columns, row))
+            
+            # Рассчитываем стоимость монет из суммы всех позиций заказа
+            cursor.execute('''
+                SELECT COALESCE(SUM(total_price), 0) as total_price_sum
+                FROM order_items
+                WHERE order_id = ?
+            ''', (order_id,))
+            items_sum = cursor.fetchone()
+            calculated_coin_value = 0.0
+            if items_sum:
+                try:
+                    if hasattr(items_sum, 'keys'):
+                        calculated_coin_value = float(items_sum['total_price_sum'] if items_sum['total_price_sum'] is not None else 0)
+                    elif isinstance(items_sum, dict):
+                        calculated_coin_value = float(items_sum.get('total_price_sum', 0) or 0)
+                    elif isinstance(items_sum, (list, tuple)) and len(items_sum) > 0:
+                        calculated_coin_value = float(items_sum[0] if items_sum[0] is not None else 0)
+                    else:
+                        calculated_coin_value = float(items_sum[0] if len(items_sum) > 0 and items_sum[0] is not None else 0)
+                except Exception as e:
+                    print(f"Ошибка при получении calculated_coin_value: {e}")
+                    calculated_coin_value = 0.0
+            
+            if calculated_coin_value > 0:
+                order['coin_value'] = calculated_coin_value
+            elif not order.get('coin_value') or order.get('coin_value') == 0:
+                order['coin_value'] = calculated_coin_value if calculated_coin_value > 0 else 0
+            
+            # Рассчитываем итоговую сумму
+            coin_value = float(order.get('coin_value') or 0)
+            delivery_cost = float(order.get('delivery_cost') or 0)
+            discount = order.get('discount') or ''
+            
+            discounted_coin_value = coin_value
+            if discount and discount.strip():
+                try:
+                    discount_percent = float(discount.replace('%', '').strip())
+                    discounted_coin_value = coin_value * (1 - discount_percent / 100)
+                except:
+                    pass
+            
+            calculated_total = discounted_coin_value + delivery_cost
+            
+            if calculated_total > 0:
+                order['total_amount'] = calculated_total
+            elif not order.get('total_amount'):
+                order['total_amount'] = coin_value + delivery_cost
+            
+            # Убеждаемся, что has_problem возвращается как boolean
+            if 'has_problem' in order:
+                order['has_problem'] = bool(order['has_problem'] or 0)
+            
+            conn.close()
+            return jsonify(order)
+        else:
+            conn.close()
+            return jsonify({'success': True})  # Если заказ не найден после обновления - странно, но возвращаем success
+        
+    except sqlite3.IntegrityError as e:
+        conn.close()
+        if 'UNIQUE constraint' in str(e):
+            return jsonify({'error': 'Заказ с таким номером сделки для данного контрагента уже существует'}), 400
+        return jsonify({'error': str(e)}), 500
+    except Exception as e:
+        print(f"Ошибка API update order: {e}")
+        conn.close()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>', methods=['DELETE'])
+def api_delete_order(order_id):
+    """Удалить заказ"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Сначала удаляем связанные позиции состава заказа
+        cursor.execute('DELETE FROM order_items WHERE order_id = ?', (order_id,))
+        
+        # Затем удаляем сам заказ
+        cursor.execute('DELETE FROM orders WHERE id = ?', (order_id,))
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+        
+    except Exception as e:
+        print(f"Ошибка API delete order: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/items', methods=['GET'])
+def api_get_order_items(order_id):
+    """Получить состав заказа"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT 
+                oi.id, oi.order_id, oi.supply_id, oi.supply_coin_id, oi.coin_description,
+                oi.quantity, oi.unit_price, oi.total_price, oi.loan_repayment, oi.commission_share,
+                oi.created_at,
+                s.supply_number, s.is_commission, s.is_loan, s.loan_amount
+            FROM order_items oi
+            LEFT JOIN supplies s ON oi.supply_id = s.ROWID
+            WHERE oi.order_id = ?
+            ORDER BY oi.id
+        ''', (order_id,))
+        
+        items = []
+        for row in cursor.fetchall():
+            # Обрабатываем как Row объект или tuple
+            if hasattr(row, 'keys'):
+                items.append({
+                    'id': row['id'],
+                    'order_id': row['order_id'],
+                    'supply_id': row['supply_id'],
+                    'supply_coin_id': row['supply_coin_id'],
+                    'coin_description': row['coin_description'],
+                    'quantity': row['quantity'],
+                    'unit_price': float(row['unit_price']) if row['unit_price'] else 0.0,
+                    'total_price': float(row['total_price']) if row['total_price'] else 0.0,
+                    'loan_repayment': float(row['loan_repayment']) if row['loan_repayment'] else 0.0,
+                    'commission_share': float(row['commission_share']) if row['commission_share'] else 0.0,
+                    'created_at': row['created_at'],
+                    'supply_number': row['supply_number'] if row['supply_number'] else '',
+                    'is_commission': bool(row['is_commission']) if 'is_commission' in row.keys() and row['is_commission'] else False,
+                    'is_loan': bool(row['is_loan']) if 'is_loan' in row.keys() and row['is_loan'] else False,
+                    'loan_amount': float(row['loan_amount']) if 'loan_amount' in row.keys() and row['loan_amount'] else 0.0
+                })
+            else:
+                items.append({
+                    'id': row[0],
+                    'order_id': row[1],
+                    'supply_id': row[2],
+                    'supply_coin_id': row[3],
+                    'coin_description': row[4],
+                    'quantity': row[5],
+                    'unit_price': float(row[6]) if row[6] else 0.0,
+                    'total_price': float(row[7]) if row[7] else 0.0,
+                    'loan_repayment': float(row[8]) if row[8] else 0.0,
+                    'commission_share': float(row[9]) if row[9] else 0.0,
+                    'created_at': row[10],
+                    'supply_number': row[11] if len(row) > 11 and row[11] else '',
+                    'is_commission': bool(row[12]) if len(row) > 12 and row[12] else False,
+                    'is_loan': bool(row[13]) if len(row) > 13 and row[13] else False,
+                    'loan_amount': float(row[14]) if len(row) > 14 and row[14] else 0.0
+                })
+        
+        conn.close()
+        return jsonify(items)
+        
+    except Exception as e:
+        print(f"Ошибка API get order items: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/items', methods=['POST'])
+def api_create_order_item(order_id):
+    """Добавить позицию в состав заказа"""
+    try:
+        data = request.get_json()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Автоматически рассчитываем commission_share для комиссионных поставок
+        # Учитываем оплаченную сумму (пропорционально оплате заказа)
+        commission_share = 0.0
+        supply_id = data.get('supply_id')
+        total_price = float(data.get('total_price', 0))
+        
+        if supply_id and total_price > 0:
+            # Получаем данные поставки для расчета комиссии
+            cursor.execute('''
+                SELECT is_commission, commission_percent
+                FROM supplies
+                WHERE ROWID = ?
+            ''', (supply_id,))
+            supply = cursor.fetchone()
+            
+            if supply:
+                if hasattr(supply, 'keys'):
+                    is_commission = bool(supply['is_commission']) if supply['is_commission'] else False
+                    commission_percent = float(supply['commission_percent']) if supply['commission_percent'] else 0.0
+                else:
+                    is_commission = bool(supply[0]) if supply[0] else False
+                    commission_percent = float(supply[1]) if supply[1] else 0.0
+                
+                # Если поставка комиссионная и процент указан - рассчитываем комиссию
+                if is_commission and commission_percent > 0:
+                    # Получаем информацию о заказе для расчета оплаченной доли
+                    cursor.execute('''
+                        SELECT total_amount, owed_amount, payment_status
+                        FROM orders
+                        WHERE id = ?
+                    ''', (order_id,))
+                    order_info = cursor.fetchone()
+                    
+                    paid_ratio = 1.0  # По умолчанию считаем, что оплачено полностью
+                    if order_info:
+                        if hasattr(order_info, 'keys'):
+                            total_amount = float(order_info['total_amount'] if 'total_amount' in order_info.keys() and order_info['total_amount'] else 0)
+                            owed_amount = float(order_info['owed_amount'] if 'owed_amount' in order_info.keys() and order_info['owed_amount'] else 0)
+                            payment_status = order_info['payment_status'] if 'payment_status' in order_info.keys() and order_info['payment_status'] else ''
+                        else:
+                            total_amount = float(order_info[0] or 0) if len(order_info) > 0 else 0
+                            owed_amount = float(order_info[1] or 0) if len(order_info) > 1 else 0
+                            payment_status = order_info[2] if len(order_info) > 2 else ''
+                        
+                        # Если заказ полностью оплачен - комиссия от полной суммы
+                        if payment_status == 'Полностью' or (total_amount > 0 and owed_amount == 0):
+                            paid_ratio = 1.0
+                        # Если заказ не полностью оплачен - считаем пропорцию
+                        elif total_amount > 0 and owed_amount > 0:
+                            paid_amount = total_amount - owed_amount
+                            paid_ratio = paid_amount / total_amount if total_amount > 0 else 0.0
+                            paid_ratio = max(0.0, min(1.0, paid_ratio))  # Ограничиваем от 0 до 1
+                    
+                    # Комиссия рассчитывается от оплаченной части суммы
+                    paid_amount_for_item = total_price * paid_ratio
+                    commission_share = paid_amount_for_item * (commission_percent / 100)
+                    print(f"DEBUG: Рассчитана комиссия для supply_id={supply_id}: {commission_percent}% от {paid_amount_for_item:.2f} (оплачено {paid_ratio*100:.1f}% от {total_price}) = {commission_share:.2f}")
+        
+        # Используем рассчитанное значение, если не передано явно
+        final_commission_share = data.get('commission_share')
+        if final_commission_share is None:
+            final_commission_share = commission_share
+        else:
+            final_commission_share = float(final_commission_share)
+        
+        cursor.execute('''
+            INSERT INTO order_items (
+                order_id, supply_id, supply_coin_id, coin_description,
+                quantity, unit_price, total_price, loan_repayment, commission_share,
+                created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ''', (
+            order_id,
+            supply_id,
+            data.get('supply_coin_id'),
+            data.get('coin_description'),
+            data.get('quantity', 0),
+            data.get('unit_price', 0),
+            total_price,
+            data.get('loan_repayment', 0),
+            final_commission_share
+        ))
+        
+        conn.commit()
+        item_id = cursor.lastrowid
+        
+        # Объединяем дублирующиеся поставки
+        merge_duplicate_supplies_in_order(order_id)
+        
+        conn.close()
+        
+        return jsonify({'id': item_id, 'success': True}), 201
+        
+    except Exception as e:
+        print(f"Ошибка API create order item: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/items/<int:item_id>', methods=['PUT'])
+def api_update_order_item(order_id, item_id):
+    """Обновить позицию в составе заказа"""
+    try:
+        data = request.get_json()
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Автоматически рассчитываем commission_share для комиссионных поставок
+        # Учитываем оплаченную сумму (пропорционально оплате заказа)
+        commission_share = 0.0
+        supply_id = data.get('supply_id')
+        total_price = float(data.get('total_price', 0))
+        
+        if supply_id and total_price > 0:
+            # Получаем данные поставки для расчета комиссии
+            cursor.execute('''
+                SELECT is_commission, commission_percent
+                FROM supplies
+                WHERE ROWID = ?
+            ''', (supply_id,))
+            supply = cursor.fetchone()
+            
+            if supply:
+                if hasattr(supply, 'keys'):
+                    is_commission = bool(supply['is_commission']) if supply['is_commission'] else False
+                    commission_percent = float(supply['commission_percent']) if supply['commission_percent'] else 0.0
+                else:
+                    is_commission = bool(supply[0]) if supply[0] else False
+                    commission_percent = float(supply[1]) if supply[1] else 0.0
+                
+                # Если поставка комиссионная и процент указан - рассчитываем комиссию
+                if is_commission and commission_percent > 0:
+                    # Получаем информацию о заказе для расчета оплаченной доли
+                    cursor.execute('''
+                        SELECT total_amount, owed_amount, payment_status
+                        FROM orders
+                        WHERE id = ?
+                    ''', (order_id,))
+                    order_info = cursor.fetchone()
+                    
+                    paid_ratio = 1.0  # По умолчанию считаем, что оплачено полностью
+                    if order_info:
+                        if hasattr(order_info, 'keys'):
+                            total_amount = float(order_info['total_amount'] if 'total_amount' in order_info.keys() and order_info['total_amount'] else 0)
+                            owed_amount = float(order_info['owed_amount'] if 'owed_amount' in order_info.keys() and order_info['owed_amount'] else 0)
+                            payment_status = order_info['payment_status'] if 'payment_status' in order_info.keys() and order_info['payment_status'] else ''
+                        else:
+                            total_amount = float(order_info[0] or 0) if len(order_info) > 0 else 0
+                            owed_amount = float(order_info[1] or 0) if len(order_info) > 1 else 0
+                            payment_status = order_info[2] if len(order_info) > 2 else ''
+                        
+                        # Если заказ полностью оплачен - комиссия от полной суммы
+                        if payment_status == 'Полностью' or (total_amount > 0 and owed_amount == 0):
+                            paid_ratio = 1.0
+                        # Если заказ не полностью оплачен - считаем пропорцию
+                        elif total_amount > 0 and owed_amount > 0:
+                            paid_amount = total_amount - owed_amount
+                            paid_ratio = paid_amount / total_amount if total_amount > 0 else 0.0
+                            paid_ratio = max(0.0, min(1.0, paid_ratio))  # Ограничиваем от 0 до 1
+                    
+                    # Комиссия рассчитывается от оплаченной части суммы
+                    paid_amount_for_item = total_price * paid_ratio
+                    commission_share = paid_amount_for_item * (commission_percent / 100)
+                    print(f"DEBUG: Пересчитана комиссия для item_id={item_id}, supply_id={supply_id}: {commission_percent}% от {paid_amount_for_item:.2f} (оплачено {paid_ratio*100:.1f}% от {total_price}) = {commission_share:.2f}")
+        
+        # Используем рассчитанное значение, если не передано явно
+        final_commission_share = data.get('commission_share')
+        if final_commission_share is None:
+            final_commission_share = commission_share
+        else:
+            final_commission_share = float(final_commission_share)
+        
+        cursor.execute('''
+            UPDATE order_items SET
+                supply_id = ?,
+                supply_coin_id = ?,
+                coin_description = ?,
+                quantity = ?,
+                unit_price = ?,
+                total_price = ?,
+                loan_repayment = ?,
+                commission_share = ?
+            WHERE id = ? AND order_id = ?
+        ''', (
+            supply_id,
+            data.get('supply_coin_id'),
+            data.get('coin_description'),
+            data.get('quantity', 0),
+            data.get('unit_price', 0),
+            total_price,
+            data.get('loan_repayment', 0),
+            final_commission_share,
+            item_id,
+            order_id
+        ))
+        
+        # Объединяем дублирующиеся поставки
+        merge_duplicate_supplies_in_order(order_id)
+        
+        # Пересчитываем quantity, coin_value и total_amount заказа из суммы всех позиций
+        cursor.execute('''
+            SELECT 
+                COALESCE(SUM(quantity), 0) as total_quantity,
+                COALESCE(SUM(total_price), 0) as total_price,
+                COALESCE(SUM(total_price), 0) as total_amount
+            FROM order_items
+            WHERE order_id = ?
+        ''', (order_id,))
+        
+        totals_result = cursor.fetchone()
+        # Обрабатываем разные типы результатов (Row, tuple, dict)
+        new_quantity = 0
+        new_coin_value = 0
+        new_total_amount = 0.0
+        
+        if totals_result:
+            if hasattr(totals_result, 'keys'):  # Row object
+                new_quantity = int(totals_result['total_quantity'] if 'total_quantity' in totals_result.keys() else totals_result[0] if len(totals_result) > 0 else 0)
+                new_coin_value = float(totals_result['total_price'] if 'total_price' in totals_result.keys() else totals_result[1] if len(totals_result) > 1 else 0)
+                new_total_amount = float(totals_result['total_amount'] if 'total_amount' in totals_result.keys() else totals_result[2] if len(totals_result) > 2 else totals_result[1] if len(totals_result) > 1 else 0)
+            elif isinstance(totals_result, dict):
+                new_quantity = int(totals_result.get('total_quantity', 0))
+                new_coin_value = float(totals_result.get('total_price', 0))
+                new_total_amount = float(totals_result.get('total_amount', 0))
+            else:
+                new_quantity = int(totals_result[0] if len(totals_result) > 0 else 0)
+                new_coin_value = float(totals_result[1] if len(totals_result) > 1 else 0)
+                new_total_amount = float(totals_result[2] if len(totals_result) > 2 else totals_result[1] if len(totals_result) > 1 else 0)
+        
+        # Обновляем quantity, coin_value и total_amount в таблице orders
+        cursor.execute('''
+            UPDATE orders SET
+                quantity = ?,
+                coin_value = ?,
+                total_amount = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (new_quantity, new_coin_value, new_total_amount, order_id))
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({
+            'success': True, 
+            'quantity': new_quantity,
+            'coin_value': new_coin_value,
+            'total_amount': new_total_amount
+        })
+        
+    except Exception as e:
+        print(f"Ошибка API update order item: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/items/<int:item_id>', methods=['DELETE'])
+def api_delete_order_item(order_id, item_id):
+    """Удалить позицию из состава заказа"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('DELETE FROM order_items WHERE id = ? AND order_id = ?', (item_id, order_id))
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+        
+    except Exception as e:
+        print(f"Ошибка API delete order item: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/items', methods=['PUT'])
+def api_save_order_items(order_id):
+    """Сохранить весь состав заказа (массовое обновление)"""
+    try:
+        data = request.get_json()
+        items = data.get('items', [])
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Удаляем старые позиции
+        cursor.execute('DELETE FROM order_items WHERE order_id = ?', (order_id,))
+        
+        # Добавляем новые позиции
+        for item in items:
+            cursor.execute('''
+                INSERT INTO order_items (
+                    order_id, supply_id, supply_coin_id, coin_description,
+                    quantity, unit_price, total_price, loan_repayment, commission_share,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ''', (
+                order_id,
+                item.get('supply_id'),
+                item.get('supply_coin_id'),
+                item.get('coin_description'),
+                item.get('quantity', 0),
+                item.get('unit_price', 0),
+                item.get('total_price', 0),
+                item.get('loan_repayment', 0),
+                item.get('commission_share', 0)
+            ))
+        
+        conn.commit()
+        
+        # Объединяем дублирующиеся поставки
+        merge_duplicate_supplies_in_order(order_id)
+        
+        conn.close()
+        
+        return jsonify({'success': True})
+        
+    except Exception as e:
+        print(f"Ошибка API save order items: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders', methods=['POST'])
+def api_create_order():
+    """Создать новый заказ"""
+    try:
+        data = request.get_json()
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Вычисляем следующий номер сделки для контрагента
+        contractor_id = data.get('contractor_id')
+        item_number = data.get('item_number')
+        
+        if contractor_id and not item_number:
+            # Находим максимальный номер сделки для этого контрагента
+            cursor.execute('''
+                SELECT MAX(CAST(item_number AS INTEGER)) 
+                FROM orders 
+                WHERE contractor_id = ? AND item_number IS NOT NULL 
+                AND item_number != '' AND item_number GLOB '[0-9]*'
+            ''', (contractor_id,))
+            result = cursor.fetchone()
+            max_number = result[0] if result and result[0] is not None else 0
+            item_number = str(max_number + 1)
+        
+        # Проверка уникальности item_number для данного contractor_id
+        if contractor_id and item_number:
+            cursor.execute('''
+                SELECT id FROM orders 
+                WHERE contractor_id = ? AND item_number = ?
+                LIMIT 1
+            ''', (contractor_id, item_number))
+            existing = cursor.fetchone()
+            if existing:
+                conn.close()
+                return jsonify({
+                    'error': f'Заказ с номером сделки "{item_number}" для данного контрагента уже существует (ID: {existing["id"]})'
+                }), 400
+        
+        cursor.execute('''
+            INSERT INTO orders (
+                contractor_id, item_number, ucoin_order_id, created_at, status, payment_status, 
+                delivery_status, total_amount, tracking_number, 
+                delivery_address, notes, payment_date, owed_amount, linked_order_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (
+            contractor_id,
+            item_number or '',
+            data.get('ucoin_order_id', ''),
+            data.get('created_at'),
+            data.get('status'),
+            data.get('payment_status'),
+            data.get('delivery_status'),
+            data.get('total_amount'),
+            data.get('tracking_number'),
+            data.get('delivery_address'),
+            data.get('notes'),
+            data.get('payment_date', ''),
+            data.get('owed_amount', 0),
+            data.get('linked_order_id') or None
+        ))
+        
+        conn.commit()
+        order_id = cursor.lastrowid
+        
+        # Автоматически включаем контрагента обратно в ротацию напоминаний при создании нового заказа
+        if contractor_id:
+            cursor.execute('''
+                UPDATE contractors
+                SET tag_inactive = 0
+                WHERE ROWID = ? AND tag_inactive = 1
+            ''', (contractor_id,))
+            if cursor.rowcount > 0:
+                conn.commit()
+                print(f"DEBUG: Контрагент {contractor_id} автоматически включен обратно в ротацию напоминаний (создан новый заказ {order_id})")
+        
+        # Отслеживание результата напоминаний: если создан новый заказ для контрагента с активным напоминанием
+        if contractor_id:
+            # Находим последнее активное напоминание для этого контрагента без order_id_after_reminder
+            cursor.execute('''
+                SELECT id, reminder_date
+                FROM reminder_history
+                WHERE contractor_id = ?
+                AND is_active = 1
+                AND order_id_after_reminder IS NULL
+                ORDER BY reminder_date DESC
+                LIMIT 1
+            ''', (contractor_id,))
+            
+            reminder = cursor.fetchone()
+            if reminder:
+                reminder_id = reminder['id'] if hasattr(reminder, 'keys') else reminder[0]
+                reminder_date = reminder['reminder_date'] if hasattr(reminder, 'keys') else reminder[1]
+                
+                # Получаем дату создания заказа
+                order_created_at = data.get('created_at') or datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                
+                # Если заказ создан после напоминания, обновляем reminder_history
+                if order_created_at and reminder_date and order_created_at >= reminder_date:
+                    cursor.execute('''
+                        UPDATE reminder_history
+                        SET order_id_after_reminder = ?,
+                            came_after_reminder = 1
+                        WHERE id = ?
+                    ''', (order_id, reminder_id))
+                    conn.commit()
+                    print(f"DEBUG: Обновлено напоминание {reminder_id} для контрагента {contractor_id}: заказ {order_id} создан после напоминания")
+        
+        # Получаем полные данные созданного заказа для возврата
+        cursor.execute('''
+            SELECT o.*, c.login as contractor_name, c.avatar_url as contractor_avatar
+            FROM orders o
+            LEFT JOIN contractors c ON o.contractor_id = c.ROWID
+            WHERE o.id = ?
+        ''', (order_id,))
+        order = cursor.fetchone()
+        
+        # Получаем описание колонок до закрытия соединения
+        columns = [desc[0] for desc in cursor.description] if hasattr(cursor, 'description') and cursor.description else []
+        
+        conn.close()
+        
+        if order:
+            if hasattr(order, 'keys'):
+                order_dict = dict(order)
+            else:
+                # Преобразуем tuple в dict
+                order_dict = dict(zip(columns, order)) if columns else {}
+            
+            return jsonify(order_dict)
+        
+        return jsonify({'id': order_id, 'success': True})
+        
+    except sqlite3.IntegrityError as e:
+        conn.close()
+        if 'UNIQUE constraint' in str(e):
+            return jsonify({'error': 'Заказ с таким номером сделки для данного контрагента уже существует'}), 400
+        return jsonify({'error': str(e)}), 500
+    except Exception as e:
+        print(f"Ошибка API create order: {e}")
+        conn.close()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/import-excel', methods=['POST'])
+def api_import_order_excel():
+    """Импорт заказа из Excel файла"""
+    try:
+        if 'file' not in request.files:
+            return jsonify({'success': False, 'error': 'Файл не был загружен'}), 400
+        
+        file = request.files['file']
+        if file.filename == '':
+            return jsonify({'success': False, 'error': 'Файл не выбран'}), 400
+        
+        # Проверяем, передается ли order_id для обновления существующего заказа
+        order_id_to_update = request.form.get('order_id', type=int)
+        
+        # Извлекаем данные из имени файла
+        filename = file.filename
+        # Формат: "контрагент - set99 (SID ucoin_id), дата - uCoin.net.xlsx"
+        match = re.search(r'(.+?)\s*-\s*set99\s*\(SID\s*(\d+)\),\s*(\d{2}\.\d{2}\.\d{4})', filename)
+        if not match:
+            return jsonify({'success': False, 'error': 'Неверный формат имени файла. Ожидается: "контрагент - set99 (SID номер), дата - uCoin.net.xlsx"'}), 400
+        
+        contractor_name = match.group(1).strip()
+        ucoin_order_id = match.group(2)
+        order_date_str = match.group(3)
+        
+        # Конвертируем дату из формата ДД.ММ.ГГГГ в формат БД
+        try:
+            date_parts = order_date_str.split('.')
+            order_date = f"{date_parts[2]}-{date_parts[1]}-{date_parts[0]}"
+        except:
+            return jsonify({'success': False, 'error': f'Неверный формат даты: {order_date_str}'}), 400
+        
+        # Ищем контрагента в БД
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Ищем по login или full_name
+        cursor.execute('''
+            SELECT id FROM contractors 
+            WHERE (login = ? OR full_name = ?) AND (contractor_type & 1) = 1
+            LIMIT 1
+        ''', (contractor_name, contractor_name))
+        contractor = cursor.fetchone()
+        
+        if not contractor:
+            return jsonify({'success': False, 'error': f'Контрагент "{contractor_name}" не найден в базе'}), 400
+        
+        contractor_id = contractor['id']
+        
+        # Читаем Excel файл
+        try:
+            df = pd.read_excel(file)
+        except Exception as e:
+            return jsonify({'success': False, 'error': f'Ошибка чтения Excel файла: {str(e)}'}), 400
+        
+        # Проверяем наличие необходимых колонок: только Цена и Qty для вычисления стоимости
+        required_cols = ['Цена, RUB', 'Qty.']
+        missing_cols = [col for col in required_cols if col not in df.columns]
+        if missing_cols:
+            return jsonify({'success': False, 'error': f'Отсутствуют колонки: {", ".join(missing_cols)}'}), 400
+        
+        # Колонка с наименованием поставки - ищем по разным возможным названиям или по позиции (колонка 10, индекс 9)
+        supply_name_col = None
+        possible_supply_names = ['Ваш комментарий', 'Номер поставки', 'Поставка', 'Поставка №', 'Номер Поставки', 'Supply Number', 'Supply']
+        
+        for col_name in possible_supply_names:
+            if col_name in df.columns:
+                supply_name_col = col_name
+                break
+        
+        # Если не нашли по названию, пробуем по позиции (колонка 10, индекс 9)
+        if not supply_name_col and len(df.columns) > 9:
+            supply_name_col = df.columns[9]
+        
+        if not supply_name_col:
+            return jsonify({'success': False, 'error': 'Не найдена колонка с наименованием поставки. Ожидается колонка "Ваш комментарий" или колонка 10 (индекс 9)'}), 400
+        
+        # КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: Заменяем ошибочную поставку 406 на R1 во всем DataFrame
+        if supply_name_col in df.columns:
+            df[supply_name_col] = df[supply_name_col].replace('406', 'R1')
+            # Также обрабатываем случаи, когда значение может быть числом или строкой с пробелами
+            df[supply_name_col] = df[supply_name_col].apply(lambda x: 'R1' if str(x).strip() == '406' else x)
+            print("ВНИМАНИЕ: Все вхождения поставки 406 заменены на R1 в импортируемом файле")
+        
+        # Группируем по поставкам
+        grouped = df.groupby(supply_name_col)
+        
+        # ПРОВЕРКА: Проверяем, что все поставки существуют в базе
+        # Собираем уникальные названия поставок из файла, исключая пустые и некорректные значения
+        unique_supplies = df[supply_name_col].dropna().unique()
+        missing_supplies = []
+        
+        for supply_name in unique_supplies:
+            supply_name_str = str(supply_name).strip()
+            # Пропускаем пустые строки, '000', 'nan' и другие некорректные значения
+            if not supply_name_str or supply_name_str == '000' or supply_name_str == 'nan' or supply_name_str.lower() == 'none':
+                continue
+            
+            # КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: Поставка 406 - ошибочная, заменяем на R1
+            if supply_name_str == '406':
+                print(f"ВНИМАНИЕ: Обнаружена ошибочная поставка 406, заменяем на R1")
+                supply_name_str = 'R1'
+                
+            cursor.execute('SELECT ROWID FROM supplies WHERE supply_number = ?', (supply_name_str,))
+            existing = cursor.fetchone()
+            
+            if not existing:
+                # Находим первую строку с этой поставкой для указания номера строки
+                first_row_idx = df[df[supply_name_col] == supply_name].index[0]
+                # В Excel строки начинаются с 1, плюс заголовок = +2, минус индекс (0-based) = +1
+                excel_row_number = first_row_idx + 2
+                missing_supplies.append({
+                    'supply_name': supply_name_str,
+                    'row_number': excel_row_number,
+                    'excel_row': first_row_idx + 2  # +2 потому что в Excel строки с 1, плюс заголовок
+                })
+        
+        # Если есть отсутствующие поставки - возвращаем ошибку с деталями
+        if missing_supplies:
+            error_messages = []
+            for missing in missing_supplies:
+                error_messages.append(f"Строка {missing['excel_row']}: поставка '{missing['supply_name']}' не найдена в базе")
+            
+            error_text = "Не найдены следующие поставки:\n" + "\n".join(error_messages)
+            error_text += "\n\nПожалуйста, создайте отсутствующие поставки вручную и повторите импорт."
+            
+            conn.close()
+            return jsonify({
+                'success': False, 
+                'error': error_text,
+                'missing_supplies': [m['supply_name'] for m in missing_supplies],
+                'details': missing_supplies
+            }), 400
+        
+        # Вычисляем общее количество и стоимость для заказа (сумма по всем поставкам)
+        total_quantity = int(df['Qty.'].sum())
+        total_amount = float((df['Цена, RUB'] * df['Qty.']).sum())
+        
+        # Если order_id передан - обновляем существующий заказ, иначе создаем новый
+        if order_id_to_update:
+            # Обновляем существующий заказ
+            cursor.execute('''
+                UPDATE orders SET
+                    quantity = ?,
+                    total_amount = ?,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+            ''', (total_quantity, total_amount, order_id_to_update))
+            
+            # Удаляем ВСЕ старые позиции заказа перед импортом новых данных
+            # Это гарантирует, что не останется старых или резервных позиций
+            cursor.execute('''
+                DELETE FROM order_items 
+                WHERE order_id = ?
+            ''', (order_id_to_update,))
+            
+            order_id = order_id_to_update
+        else:
+            # Вычисляем следующий номер сделки для контрагента
+            cursor.execute('''
+                SELECT MAX(CAST(item_number AS INTEGER)) 
+                FROM orders 
+                WHERE contractor_id = ? AND item_number IS NOT NULL 
+                AND item_number != '' AND item_number GLOB '[0-9]*'
+            ''', (contractor_id,))
+            result = cursor.fetchone()
+            max_number = result[0] if result and result[0] is not None else 0
+            item_number = str(max_number + 1)
+            
+            # Создаем новый заказ
+            cursor.execute('''
+                INSERT INTO orders (
+                    contractor_id, item_number, ucoin_order_id, created_at, status, payment_status,
+                    quantity, total_amount
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                contractor_id, item_number, ucoin_order_id, order_date, 'Новый', 'Не оплачен',
+                total_quantity, total_amount
+            ))
+            order_id = cursor.lastrowid
+        
+        # Обрабатываем каждую поставку
+        for supply_name, group_df in grouped:
+            # Пропускаем пустые, NaN или некорректные поставки
+            supply_name_str = str(supply_name).strip() if supply_name and pd.notna(supply_name) else ''
+            
+            # Пропускаем пустые строки, '000' и другие некорректные значения
+            if not supply_name_str or supply_name_str == '000' or supply_name_str == 'nan' or supply_name_str.lower() == 'none':
+                print(f"Пропускаем некорректную поставку: '{supply_name}'")
+                continue
+            
+            # КРИТИЧЕСКОЕ ИСПРАВЛЕНИЕ: Поставка 406 - ошибочная, заменяем на R1
+            if supply_name_str == '406':
+                print(f"ВНИМАНИЕ: Обнаружена ошибочная поставка 406, заменяем на R1")
+                supply_name_str = 'R1'
+            
+            # Вычисляем количество и стоимость для поставки
+            supply_quantity = int(group_df['Qty.'].sum())
+            supply_amount = float((group_df['Цена, RUB'] * group_df['Qty.']).sum())
+            
+            # Пропускаем поставки с нулевым количеством или стоимостью
+            if supply_quantity <= 0 or supply_amount <= 0:
+                print(f"Пропускаем поставку с нулевыми значениями: '{supply_name_str}' (qty={supply_quantity}, amount={supply_amount})")
+                continue
+            
+            # Получаем supply_id из существующей поставки (уже проверили выше)
+            cursor.execute('SELECT ROWID FROM supplies WHERE supply_number = ?', (supply_name_str,))
+            existing_supply = cursor.fetchone()
+            
+            # Поставка уже проверена выше, поэтому должна существовать
+            if not existing_supply:
+                print(f"Предупреждение: поставка '{supply_name_str}' не найдена в базе, пропускаем")
+                continue
+            
+            if hasattr(existing_supply, 'keys'):
+                supply_id = existing_supply['ROWID']
+            else:
+                supply_id = existing_supply[0]  # ROWID из tuple
+            print(f"Используем существующую поставку: supply_number={supply_name_str}, ROWID={supply_id}")
+            
+            # Получаем данные поставки для расчета комиссии
+            commission_share = 0.0
+            cursor.execute('''
+                SELECT is_commission, commission_percent
+                FROM supplies
+                WHERE ROWID = ?
+            ''', (supply_id,))
+            supply_info = cursor.fetchone()
+            
+            if supply_info:
+                if hasattr(supply_info, 'keys'):
+                    is_commission = bool(supply_info['is_commission']) if supply_info['is_commission'] else False
+                    commission_percent = float(supply_info['commission_percent']) if supply_info['commission_percent'] else 0.0
+                else:
+                    is_commission = bool(supply_info[0]) if supply_info[0] else False
+                    commission_percent = float(supply_info[1]) if supply_info[1] else 0.0
+                
+                # Если поставка комиссионная и процент указан - рассчитываем комиссию
+                if is_commission and commission_percent > 0:
+                    # Получаем информацию о заказе для расчета оплаченной доли
+                    cursor.execute('''
+                        SELECT total_amount, owed_amount, payment_status
+                        FROM orders
+                        WHERE id = ?
+                    ''', (order_id,))
+                    order_info = cursor.fetchone()
+                    
+                    paid_ratio = 1.0  # По умолчанию считаем, что оплачено полностью
+                    if order_info:
+                        if hasattr(order_info, 'keys'):
+                            total_amount = float(order_info['total_amount'] if 'total_amount' in order_info.keys() and order_info['total_amount'] else 0)
+                            owed_amount = float(order_info['owed_amount'] if 'owed_amount' in order_info.keys() and order_info['owed_amount'] else 0)
+                            payment_status = order_info['payment_status'] if 'payment_status' in order_info.keys() and order_info['payment_status'] else ''
+                        else:
+                            total_amount = float(order_info[0] or 0) if len(order_info) > 0 else 0
+                            owed_amount = float(order_info[1] or 0) if len(order_info) > 1 else 0
+                            payment_status = order_info[2] if len(order_info) > 2 else ''
+                        
+                        # Если заказ полностью оплачен - комиссия от полной суммы
+                        if payment_status == 'Полностью' or (total_amount > 0 and owed_amount == 0):
+                            paid_ratio = 1.0
+                        # Если заказ не полностью оплачен - считаем пропорцию
+                        elif total_amount > 0 and owed_amount > 0:
+                            paid_amount = total_amount - owed_amount
+                            paid_ratio = paid_amount / total_amount if total_amount > 0 else 0.0
+                            paid_ratio = max(0.0, min(1.0, paid_ratio))  # Ограничиваем от 0 до 1
+                    
+                    # Комиссия рассчитывается от оплаченной части суммы
+                    paid_amount_for_item = supply_amount * paid_ratio
+                    commission_share = paid_amount_for_item * (commission_percent / 100)
+                    print(f"DEBUG Excel импорт: Рассчитана комиссия для supply_id={supply_id} ({supply_name_str}): {commission_percent}% от {paid_amount_for_item:.2f} (оплачено {paid_ratio*100:.1f}% от {supply_amount}) = {commission_share:.2f}")
+            
+            # Создаем позицию заказа, связывающую заказ с поставкой
+            # Это нужно, чтобы в карточке заказа отображались поставки
+            cursor.execute('''
+                INSERT INTO order_items (
+                    order_id, supply_id, coin_description, quantity, total_price, commission_share
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            ''', (
+                order_id,
+                supply_id,
+                supply_name_str,  # Описание = наименование поставки
+                    supply_quantity,
+                    supply_amount,
+                    commission_share
+                ))
+        
+        conn.commit()
+        
+        # Объединяем дублирующиеся поставки
+        merge_duplicate_supplies_in_order(order_id)
+        
+        conn.close()
+        
+        return jsonify({
+            'success': True,
+            'order_id': order_id,
+            'total_items': len(df),
+            'supplies_linked': len(grouped)
+        })
+        
+    except Exception as e:
+        import traceback
+        print(f"Ошибка импорта Excel: {e}")
+        print(traceback.format_exc())
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/upload-file', methods=['POST'])
+def api_upload_order_file(order_id):
+    """Загрузить файл uCoin для заказа без импорта"""
+    try:
+        if 'file' not in request.files:
+            return jsonify({'success': False, 'error': 'Файл не был загружен'}), 400
+        
+        file = request.files['file']
+        if file.filename == '':
+            return jsonify({'success': False, 'error': 'Файл не выбран'}), 400
+        
+        # Проверяем расширение файла
+        if not ('.' in file.filename and file.filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS):
+            return jsonify({'success': False, 'error': 'Недопустимый формат файла. Разрешены только .xlsx и .xls'}), 400
+        
+        # Проверяем существование заказа
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute('SELECT id FROM orders WHERE id = ?', (order_id,))
+        if not cursor.fetchone():
+            conn.close()
+            return jsonify({'success': False, 'error': 'Заказ не найден'}), 404
+        
+        # Создаем таблицу для хранения информации о файлах, если её нет
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS order_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                original_filename TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                uploaded_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (order_id) REFERENCES orders(id)
+            )
+        ''')
+        
+        # Создаем папку для загрузки, если её нет
+        if not os.path.exists(UPLOAD_FOLDER):
+            os.makedirs(UPLOAD_FOLDER)
+        
+        # Генерируем уникальное имя файла
+        timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        safe_filename = secure_filename(file.filename)
+        file_extension = safe_filename.rsplit('.', 1)[1].lower()
+        unique_filename = f"{order_id}_{timestamp}.{file_extension}"
+        file_path = os.path.join(UPLOAD_FOLDER, unique_filename)
+        
+        # Сохраняем файл
+        file.save(file_path)
+        
+        # Сохраняем информацию о файле в БД
+        cursor.execute('''
+            INSERT INTO order_files (order_id, filename, original_filename, file_path)
+            VALUES (?, ?, ?, ?)
+        ''', (order_id, unique_filename, file.filename, file_path))
+        
+        # Проверяем статус заказа и обновляем, если нужно
+        # Если заказ в статусе "Расписать" - переводим в "Собрать"
+        cursor.execute('SELECT status FROM orders WHERE id = ?', (order_id,))
+        order_status = cursor.fetchone()
+        
+        status_updated = False
+        if order_status:
+            current_status = order_status[0] if isinstance(order_status, tuple) else order_status['status']
+            if current_status == 'Расписать':
+                cursor.execute('''
+                    UPDATE orders SET status = 'Собрать' WHERE id = ?
+                ''', (order_id,))
+                status_updated = True
+                print(f"DEBUG: Заказ {order_id} автоматически переведен из статуса 'Расписать' в 'Собрать' после загрузки файла")
+        
+        conn.commit()
+        file_id = cursor.lastrowid
+        conn.close()
+        
+        return jsonify({
+            'success': True,
+            'file_id': file_id,
+            'filename': file.filename,
+            'message': 'Файл успешно загружен',
+            'status_updated': status_updated,
+            'new_status': 'Собрать' if status_updated else None
+        })
+        
+    except Exception as e:
+        print(f"Ошибка загрузки файла: {e}")
+        import traceback
+        print(traceback.format_exc())
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/files', methods=['GET'])
+def api_get_order_files(order_id):
+    """Получить список загруженных файлов для заказа"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Убеждаемся что таблица существует
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS order_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                order_id INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                original_filename TEXT NOT NULL,
+                file_path TEXT NOT NULL,
+                uploaded_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (order_id) REFERENCES orders(id)
+            )
+        ''')
+        
+        cursor.execute('''
+            SELECT id, filename, original_filename, uploaded_at
+            FROM order_files
+            WHERE order_id = ?
+            ORDER BY uploaded_at DESC
+        ''', (order_id,))
+        
+        files = cursor.fetchall()
+        conn.close()
+        
+        result = []
+        for file_row in files:
+            result.append({
+                'id': file_row[0],
+                'filename': file_row[1],
+                'original_filename': file_row[2],
+                'uploaded_at': file_row[3]
+            })
+        
+        return jsonify(result)
+        
+    except Exception as e:
+        print(f"Ошибка получения списка файлов: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/files/<int:file_id>/download', methods=['GET'])
+def api_download_order_file(order_id, file_id):
+    """Скачать загруженный файл"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT file_path, original_filename
+            FROM order_files
+            WHERE id = ? AND order_id = ?
+        ''', (file_id, order_id))
+        
+        file_info = cursor.fetchone()
+        conn.close()
+        
+        if not file_info:
+            return jsonify({'error': 'Файл не найден'}), 404
+        
+        file_path = file_info[0]
+        original_filename = file_info[1]
+        
+        if not os.path.exists(file_path):
+            return jsonify({'error': 'Файл не существует на диске'}), 404
+        
+        return send_from_directory(
+            os.path.dirname(file_path),
+            os.path.basename(file_path),
+            as_attachment=True,
+            download_name=original_filename
+        )
+        
+    except Exception as e:
+        print(f"Ошибка скачивания файла: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/files/<int:file_id>', methods=['DELETE'])
+def api_delete_order_file(order_id, file_id):
+    """Удалить файл, прикрепленный к заказу"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем информацию о файле
+        cursor.execute('''
+            SELECT file_path, original_filename
+            FROM order_files
+            WHERE id = ? AND order_id = ?
+        ''', (file_id, order_id))
+        
+        file_row = cursor.fetchone()
+        if not file_row:
+            conn.close()
+            return jsonify({'error': 'Файл не найден'}), 404
+        
+        file_path = file_row[0]
+        original_filename = file_row[1]
+        
+        # Удаляем запись из БД
+        cursor.execute('DELETE FROM order_files WHERE id = ? AND order_id = ?', (file_id, order_id))
+        
+        # Удаляем физический файл
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except Exception as e:
+                print(f"Предупреждение: не удалось удалить файл {file_path}: {e}")
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({
+            'success': True,
+            'message': f'Файл "{original_filename}" успешно удален'
+        })
+        
+    except Exception as e:
+        print(f"Ошибка удаления файла: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/<int:order_id>/files/<int:file_id>/import', methods=['POST'])
+def api_import_from_uploaded_file(order_id, file_id):
+    """Импортировать данные из ранее загруженного файла"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT file_path, original_filename
+            FROM order_files
+            WHERE id = ? AND order_id = ?
+        ''', (file_id, order_id))
+        
+        file_info = cursor.fetchone()
+        if not file_info:
+            conn.close()
+            return jsonify({'success': False, 'error': 'Файл не найден'}), 404
+        
+        file_path = file_info[0]
+        original_filename = file_info[1]
+        
+        if not os.path.exists(file_path):
+            conn.close()
+            return jsonify({'success': False, 'error': 'Файл не существует на диске'}), 404
+        
+        # Читаем Excel файл и импортируем данные
+        # Используем ту же логику что и в api_import_order_excel
+        filename = original_filename
+        
+        # Извлекаем данные из имени файла
+        match = re.search(r'(.+?)\s*-\s*set99\s*\(SID\s*(\d+)\),\s*(\d{2}\.\d{2}\.\d{4})', filename)
+        if not match:
+            conn.close()
+            return jsonify({'success': False, 'error': 'Неверный формат имени файла. Ожидается: "контрагент - set99 (SID номер), дата - uCoin.net.xlsx"'}), 400
+        
+        contractor_name = match.group(1).strip()
+        ucoin_order_id = match.group(2)
+        order_date_str = match.group(3)
+        
+        # Конвертируем дату
+        try:
+            date_parts = order_date_str.split('.')
+            order_date = f"{date_parts[2]}-{date_parts[1]}-{date_parts[0]}"
+        except:
+            conn.close()
+            return jsonify({'success': False, 'error': f'Неверный формат даты: {order_date_str}'}), 400
+        
+        # Ищем контрагента
+        cursor.execute('''
+            SELECT id FROM contractors 
+            WHERE (login = ? OR full_name = ?) AND (contractor_type & 1) = 1
+            LIMIT 1
+        ''', (contractor_name, contractor_name))
+        contractor = cursor.fetchone()
+        
+        if not contractor:
+            conn.close()
+            return jsonify({'success': False, 'error': f'Контрагент "{contractor_name}" не найден в базе'}), 400
+        
+        contractor_id = contractor[0] if isinstance(contractor, tuple) else contractor['id']
+        
+        # Читаем Excel файл
+        try:
+            df = pd.read_excel(file_path)
+        except Exception as e:
+            conn.close()
+            return jsonify({'success': False, 'error': f'Ошибка чтения Excel файла: {str(e)}'}), 400
+        
+        # Проверяем наличие необходимых колонок
+        # Для колонки с номером поставки ищем по разным возможным названиям или по позиции (колонка 10, индекс 9)
+        supply_number_col = None
+        possible_supply_names = ['Ваш комментарий', 'Номер поставки', 'Поставка', 'Поставка №', 'Номер Поставки', 'Supply Number', 'Supply']
+        
+        for col_name in possible_supply_names:
+            if col_name in df.columns:
+                supply_number_col = col_name
+                break
+        
+        # Если не нашли по названию, пробуем по позиции (колонка 10, индекс 9)
+        if not supply_number_col and len(df.columns) > 9:
+            supply_number_col = df.columns[9]
+        
+        # Проверяем обязательные колонки
+        required_columns = ['Qty.', 'Цена, RUB']
+        missing_columns = [col for col in required_columns if col not in df.columns]
+        if missing_columns:
+            conn.close()
+            return jsonify({'success': False, 'error': f'Отсутствуют необходимые колонки: {", ".join(missing_columns)}'}), 400
+        
+        if not supply_number_col:
+            conn.close()
+            return jsonify({'success': False, 'error': 'Не найдена колонка с номером поставки. Ожидается колонка "Номер поставки" или колонка 10 (индекс 9)'}), 400
+        
+        # Группируем по поставкам
+        grouped = df.groupby(supply_number_col)
+        
+        # Обновляем существующий заказ
+        cursor.execute('''
+            UPDATE orders 
+            SET contractor_id = ?, ucoin_order_id = ?, created_at = ?
+            WHERE id = ?
+        ''', (contractor_id, ucoin_order_id, order_date, order_id))
+        
+        # Удаляем старые элементы заказа
+        cursor.execute('DELETE FROM order_items WHERE order_id = ?', (order_id,))
+        
+        # Добавляем новые элементы
+        total_quantity = 0
+        total_amount = 0.0
+        
+        for supply_name, group_df in grouped:
+            supply_quantity = int(group_df['Qty.'].sum())
+            supply_amount = float((group_df['Цена, RUB'] * group_df['Qty.']).sum())
+            
+            # Ищем поставку по номеру
+            cursor.execute('SELECT ROWID FROM supplies WHERE supply_number = ?', (supply_name,))
+            supply = cursor.fetchone()
+            
+            supply_id = supply[0] if supply else None
+            
+            # Получаем данные поставки для расчета комиссии
+            commission_share = 0.0
+            if supply_id:
+                cursor.execute('''
+                    SELECT is_commission, commission_percent
+                    FROM supplies
+                    WHERE ROWID = ?
+                ''', (supply_id,))
+                supply_info = cursor.fetchone()
+                
+                if supply_info:
+                    if hasattr(supply_info, 'keys'):
+                        is_commission = bool(supply_info['is_commission']) if supply_info['is_commission'] else False
+                        commission_percent = float(supply_info['commission_percent']) if supply_info['commission_percent'] else 0.0
+                    else:
+                        is_commission = bool(supply_info[0]) if supply_info[0] else False
+                        commission_percent = float(supply_info[1]) if supply_info[1] else 0.0
+                    
+                    # Если поставка комиссионная и процент указан - рассчитываем комиссию
+                    if is_commission and commission_percent > 0:
+                        # Получаем информацию о заказе для расчета оплаченной доли
+                        cursor.execute('''
+                            SELECT total_amount, owed_amount, payment_status
+                            FROM orders
+                            WHERE id = ?
+                        ''', (order_id,))
+                        order_info = cursor.fetchone()
+                        
+                        paid_ratio = 1.0  # По умолчанию считаем, что оплачено полностью
+                        if order_info:
+                            if hasattr(order_info, 'keys'):
+                                total_amount = float(order_info['total_amount'] if 'total_amount' in order_info.keys() and order_info['total_amount'] else 0)
+                                owed_amount = float(order_info['owed_amount'] if 'owed_amount' in order_info.keys() and order_info['owed_amount'] else 0)
+                                payment_status = order_info['payment_status'] if 'payment_status' in order_info.keys() and order_info['payment_status'] else ''
+                            else:
+                                total_amount = float(order_info[0] or 0) if len(order_info) > 0 else 0
+                                owed_amount = float(order_info[1] or 0) if len(order_info) > 1 else 0
+                                payment_status = order_info[2] if len(order_info) > 2 else ''
+                            
+                            # Если заказ полностью оплачен - комиссия от полной суммы
+                            if payment_status == 'Полностью' or (total_amount > 0 and owed_amount == 0):
+                                paid_ratio = 1.0
+                            # Если заказ не полностью оплачен - считаем пропорцию
+                            elif total_amount > 0 and owed_amount > 0:
+                                paid_amount = total_amount - owed_amount
+                                paid_ratio = paid_amount / total_amount if total_amount > 0 else 0.0
+                                paid_ratio = max(0.0, min(1.0, paid_ratio))  # Ограничиваем от 0 до 1
+                        
+                        # Комиссия рассчитывается от оплаченной части суммы
+                        paid_amount_for_item = supply_amount * paid_ratio
+                        commission_share = paid_amount_for_item * (commission_percent / 100)
+                        print(f"DEBUG импорт из файла: Рассчитана комиссия для supply_id={supply_id} ({supply_name}): {commission_percent}% от {paid_amount_for_item:.2f} (оплачено {paid_ratio*100:.1f}% от {supply_amount}) = {commission_share:.2f}")
+            
+            cursor.execute('''
+                INSERT INTO order_items (order_id, supply_id, quantity, total_price, coin_description, commission_share)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (order_id, supply_id, supply_quantity, supply_amount, supply_name, commission_share))
+            
+            total_quantity += supply_quantity
+            total_amount += supply_amount
+        
+        # Обновляем общие данные заказа
+        cursor.execute('''
+            UPDATE orders 
+            SET quantity = ?, coin_value = ?, total_amount = ?
+            WHERE id = ?
+        ''', (total_quantity, total_amount, total_amount, order_id))
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({
+            'success': True,
+            'order_id': order_id,
+            'total_items': len(df),
+            'supplies_linked': len(grouped)
+        })
+        
+    except Exception as e:
+        print(f"Ошибка импорта из загруженного файла: {e}")
+        import traceback
+        print(traceback.format_exc())
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+@app.route('/api/orders/completed-with-reserved', methods=['GET'])
+def api_completed_orders_with_reserved():
+    """Получить список завершенных заказов, в которых есть позиция 'Зарезервировано'"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Ищем завершенные заказы (status = 'Получен' и is_completed = 1)
+        # у которых есть позиции с coin_description = 'Зарезервировано' или supply_id IS NULL
+        cursor.execute('''
+            SELECT DISTINCT
+                o.id,
+                o.item_number,
+                o.ucoin_order_id,
+                o.created_at,
+                o.status,
+                o.payment_status,
+                o.delivery_status,
+                o.total_amount,
+                o.is_completed,
+                c.login as contractor_name,
+                c.full_name as contractor_full_name,
+                c.avatar_url as contractor_avatar,
+                GROUP_CONCAT(oi.id) as reserved_item_ids,
+                GROUP_CONCAT(oi.coin_description) as coin_descriptions,
+                GROUP_CONCAT(oi.quantity) as quantities,
+                GROUP_CONCAT(oi.total_price) as total_prices
+            FROM orders o
+            INNER JOIN order_items oi ON o.id = oi.order_id
+            LEFT JOIN contractors c ON o.contractor_id = c.ROWID
+            WHERE o.status = 'Получен' 
+                AND o.is_completed = 1
+                AND (oi.supply_id IS NULL 
+                     OR oi.coin_description = 'Зарезервировано'
+                     OR oi.coin_description LIKE '%Зарезервировано%')
+            GROUP BY o.id
+            ORDER BY o.created_at DESC
+        ''')
+        
+        orders = []
+        for row in cursor.fetchall():
+            if hasattr(row, 'keys'):
+                order_dict = {
+                    'id': row['id'],
+                    'item_number': row['item_number'],
+                    'ucoin_order_id': row['ucoin_order_id'],
+                    'created_at': row['created_at'],
+                    'status': row['status'],
+                    'payment_status': row['payment_status'],
+                    'delivery_status': row['delivery_status'],
+                    'total_amount': float(row['total_amount']) if row['total_amount'] else 0.0,
+                    'is_completed': bool(row['is_completed']) if row['is_completed'] else False,
+                    'contractor_name': row['contractor_name'],
+                    'contractor_full_name': row['contractor_full_name'],
+                    'contractor_avatar': row['contractor_avatar'],
+                    'reserved_item_ids': row['reserved_item_ids'] if row['reserved_item_ids'] else '',
+                    'coin_descriptions': row['coin_descriptions'] if row['coin_descriptions'] else '',
+                    'quantities': row['quantities'] if row['quantities'] else '',
+                    'total_prices': row['total_prices'] if row['total_prices'] else ''
+                }
+            else:
+                order_dict = {
+                    'id': row[0],
+                    'item_number': row[1],
+                    'ucoin_order_id': row[2],
+                    'created_at': row[3],
+                    'status': row[4],
+                    'payment_status': row[5],
+                    'delivery_status': row[6],
+                    'total_amount': float(row[7]) if row[7] else 0.0,
+                    'is_completed': bool(row[8]) if row[8] else False,
+                    'contractor_name': row[9] if len(row) > 9 else '',
+                    'contractor_full_name': row[10] if len(row) > 10 else '',
+                    'contractor_avatar': row[11] if len(row) > 11 else '',
+                    'reserved_item_ids': row[12] if len(row) > 12 else '',
+                    'coin_descriptions': row[13] if len(row) > 13 else '',
+                    'quantities': row[14] if len(row) > 14 else '',
+                    'total_prices': row[15] if len(row) > 15 else ''
+                }
+            orders.append(order_dict)
+        
+        conn.close()
+        return jsonify(orders)
+        
+    except Exception as e:
+        print(f"Ошибка получения завершенных заказов с 'Зарезервировано': {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/orders/import-old-excel', methods=['POST'])
+def api_import_old_order_excel():
+    """Временный импорт старых заказов из .xls файлов (формат order-2295023_5.xls)"""
+    try:
+        if 'file' not in request.files:
+            return jsonify({'success': False, 'error': 'Файл не был загружен'}), 400
+        
+        file = request.files['file']
+        if file.filename == '':
+            return jsonify({'success': False, 'error': 'Файл не выбран'}), 400
+        
+        # Проверяем формат файла
+        if not file.filename.endswith(('.xls', '.xlsx')):
+            return jsonify({'success': False, 'error': 'Поддерживаются только файлы .xls и .xlsx'}), 400
+        
+        # Сохраняем файл временно для чтения
+        import tempfile
+        import xlrd
+        
+        temp_file = tempfile.NamedTemporaryFile(delete=False, suffix='.xls')
+        file.save(temp_file.name)
+        temp_file.close()
+        
+        try:
+            # Читаем .xls файл через xlrd
+            workbook = xlrd.open_workbook(temp_file.name)
+            sheet = workbook.sheet_by_index(0)  # Первый лист
+            
+            # Ищем номер заказа и дату (строка 5, индекс 4)
+            order_info_line = None
+            contractor_name = None
+            ucoin_order_id = None
+            deal_number = ''  # Инициализируем переменную
+            order_date = None
+            
+            for row_idx in range(min(15, sheet.nrows)):
+                row = sheet.row(row_idx)
+                
+                # Ищем строку с "Заказ №" - проверяем все колонки в строке
+                order_info_line = None
+                for col_idx in range(min(10, len(row))):
+                    cell_value = row[col_idx].value
+                    if cell_value:
+                        cell_str = str(cell_value).strip()
+                        # Проверяем наличие "Заказ" и "№" в ячейке
+                        if 'Заказ' in cell_str and '№' in cell_str:
+                            order_info_line = cell_str
+                            print(f"DEBUG: Найдена строка с 'Заказ №' в строке {row_idx + 1}, колонка {col_idx + 1}: '{order_info_line}'")
+                            break
+                        # Также проверяем, может быть номер заказа в другой форме
+                        elif 'заказ' in cell_str.lower() and ('2295023' in cell_str or any(char.isdigit() for char in cell_str)):
+                            print(f"DEBUG: Найдена потенциальная строка заказа в строке {row_idx + 1}, колонка {col_idx + 1}: '{cell_str}'")
+                            # Проверяем, может быть это объединенная ячейка - читаем соседние колонки
+                            full_text = cell_str
+                            for next_col in range(col_idx + 1, min(col_idx + 5, len(row))):
+                                if row[next_col].value:
+                                    full_text += ' ' + str(row[next_col].value).strip()
+                            if '№' in full_text or 'заказ' in full_text.lower():
+                                order_info_line = full_text
+                                print(f"DEBUG: Найдена объединенная строка заказа: '{order_info_line}'")
+                                break
+                
+                if order_info_line:
+                    # Парсим: "Заказ № 2295023/5 от 03.04.2024" или "ЗАКАЗ № 2295023/5 от 03.04.2024"
+                    # 2295023 - uCoin ID, 5 - номер сделки с конкретным покупателем
+                    match = re.search(r'Заказ\s*№\s*(\d+)(?:/(\d+))?\s*от\s*(\d{2})\.(\d{2})\.(\d{4})', order_info_line, re.IGNORECASE)
+                    if match:
+                        ucoin_order_id = match.group(1)  # "2295023" - только uCoin ID
+                        deal_number = match.group(2) if match.group(2) else ''  # "5" - номер сделки
+                        day = match.group(3)
+                        month = match.group(4)
+                        year = match.group(5)
+                        order_date = f"{year}-{month}-{day}"
+                        print(f"DEBUG: Распарсен номер заказа: ucoin_order_id={ucoin_order_id}, deal_number={deal_number}, date={order_date}")
+                    else:
+                        print(f"DEBUG: Не удалось распарсить строку заказа: '{order_info_line}'")
+                        # Пробуем более простой паттерн - просто ищем номер
+                        simple_match = re.search(r'(\d{7})', order_info_line)
+                        if simple_match:
+                            ucoin_order_id = simple_match.group(1)
+                            print(f"DEBUG: Найден номер заказа простым паттерном: {ucoin_order_id}")
+                
+                # Ищем контрагента - ищем строку с "Заказчик" и берем значение из следующей колонки
+                # Проверяем все колонки в строке на наличие "Заказчик"
+                for col_idx in range(min(5, len(row))):
+                    cell_value = row[col_idx].value
+                    if cell_value:
+                        cell_str = str(cell_value).strip()
+                        if 'Заказчик' in cell_str or 'заказчик' in cell_str.lower():
+                            print(f"DEBUG: Найдено 'Заказчик' в строке {row_idx + 1}, колонка {col_idx + 1}")
+                            # Выводим все значения строки для отладки
+                            row_values = []
+                            for check_col in range(min(10, len(row))):
+                                val = row[check_col].value if check_col < len(row) else None
+                                row_values.append(f"col{check_col+1}={repr(val)}")
+                            print(f"DEBUG: Вся строка {row_idx + 1}: {', '.join(row_values)}")
+                            
+                            # Если нашли "Заказчик", проверяем следующие колонки (B, C, D)
+                            for next_col_idx in range(col_idx + 1, min(col_idx + 4, len(row))):
+                                next_cell = row[next_col_idx].value if next_col_idx < len(row) else None
+                                print(f"DEBUG: Проверяем колонку {next_col_idx + 1} после 'Заказчик': type={type(next_cell)}, value={repr(next_cell)}")
+                                if next_cell:
+                                    potential_name = str(next_cell).strip()
+                                    print(f"DEBUG: После str().strip(): '{potential_name}'")
+                                    if potential_name and potential_name.lower() not in ['заказчик', 'customer', '']:
+                                        contractor_name = potential_name
+                                        print(f"DEBUG: Найден контрагент через 'Заказчик' в строке {row_idx + 1}, колонка {next_col_idx + 1}: {contractor_name}")
+                                        break
+                            if contractor_name:
+                                break
+                
+                # Также проверяем строку 7 (индекс 6), колонку C (индекс 2) - там может быть никнейм
+                if row_idx == 6 and len(row) > 2 and row[2].value and not contractor_name:
+                    potential_name = str(row[2].value).strip()
+                    print(f"DEBUG: Проверяем строку 7 (индекс 6), колонку C (индекс 2): '{potential_name}'")
+                    if potential_name and potential_name.lower() not in ['заказчик', 'customer', '']:
+                        contractor_name = potential_name
+                        print(f"DEBUG: Найден контрагент в строке 7, колонка C: {contractor_name}")
+            
+            # Если контрагент не найден через "Заказчик", проверяем строку 11 (индекс 10) и строку 12 (индекс 11)
+            # В строке 11 может быть "Заказчик", а в строке 12 (колонка B) - никнейм
+            if not contractor_name:
+                if sheet.nrows > 10:
+                    row_11 = sheet.row(10)
+                    print(f"DEBUG: Проверяем строку 11 (индекс 10), колонок: {len(row_11)}")
+                    # Выводим все значения строки 11 для отладки
+                    row_11_values = []
+                    for col_idx in range(min(10, len(row_11))):
+                        val = row_11[col_idx].value if col_idx < len(row_11) else None
+                        row_11_values.append(f"col{col_idx+1}={val}")
+                    print(f"DEBUG: Строка 11 содержит: {', '.join(row_11_values)}")
+                    
+                    # Если в строке 11 есть "Заказчик", проверяем строку 12 (индекс 11) - там может быть никнейм
+                    has_customer_label = False
+                    for col_idx in range(min(5, len(row_11))):
+                        if row_11[col_idx].value and 'заказчик' in str(row_11[col_idx].value).lower():
+                            has_customer_label = True
+                            break
+                    
+                    if has_customer_label:
+                        # Если в строке 11 есть "Заказчик", проверяем ту же строку 11, но другие колонки (B, C, D)
+                        print(f"DEBUG: В строке 11 найден 'Заказчик', проверяем другие колонки этой же строки")
+                        excluded_values = ['заказчик', 'customer', '', 'наименование товара', 'наименование', 'товар']
+                        for col_idx in range(1, min(5, len(row_11))):
+                            if row_11[col_idx].value:
+                                potential_name = str(row_11[col_idx].value).strip()
+                                print(f"DEBUG: Проверяем колонку {col_idx + 1} строки 11: '{potential_name}'")
+                                if potential_name and potential_name.lower() not in excluded_values:
+                                    contractor_name = potential_name
+                                    print(f"DEBUG: Найден контрагент в строке 11, колонка {col_idx + 1}: {contractor_name}")
+                                    break
+                        
+                        # Если не нашли в строке 11, проверяем строку 12 (индекс 11)
+                        if not contractor_name and sheet.nrows > 11:
+                            row_12 = sheet.row(11)
+                            print(f"DEBUG: Проверяем строку 12 (индекс 11), колонок: {len(row_12)}")
+                            row_12_values = []
+                            for col_idx in range(min(10, len(row_12))):
+                                val = row_12[col_idx].value if col_idx < len(row_12) else None
+                                row_12_values.append(f"col{col_idx+1}={val}")
+                            print(f"DEBUG: Строка 12 содержит: {', '.join(row_12_values)}")
+                            
+                            # Проверяем колонку B (индекс 1) строки 12
+                            if len(row_12) > 1 and row_12[1].value:
+                                potential_name = str(row_12[1].value).strip()
+                                print(f"DEBUG: Значение в колонке B строки 12: '{potential_name}'")
+                                excluded_values = ['заказчик', 'customer', '', 'наименование товара', 'наименование', 'товар']
+                                if potential_name and potential_name.lower() not in excluded_values:
+                                    contractor_name = potential_name
+                                    print(f"DEBUG: Найден контрагент в строке 12, колонка B: {contractor_name}")
+                    
+                    # Если все еще не нашли, проверяем колонку B строки 11
+                    if not contractor_name and len(row_11) > 1:
+                        col_b_value = row_11[1].value
+                        if col_b_value:
+                            potential_name = str(col_b_value).strip()
+                            excluded_values = ['заказчик', 'customer', '', 'наименование товара', 'наименование', 'товар']
+                            if potential_name and potential_name.lower() not in excluded_values:
+                                contractor_name = potential_name
+                                print(f"DEBUG: Найден контрагент в строке 11, колонка B: {contractor_name}")
+                    
+                    # Если не нашли в колонке B, проверяем другие колонки в строке 11
+                    if not contractor_name:
+                        excluded_values = ['заказчик', 'customer', '', 'наименование товара', 'наименование', 'товар']
+                        for col_idx in range(2, min(5, len(row_11))):
+                            if row_11[col_idx].value:
+                                potential_name = str(row_11[col_idx].value).strip()
+                                if potential_name and potential_name.lower() not in excluded_values:
+                                    contractor_name = potential_name
+                                    print(f"DEBUG: Найден контрагент в строке 11, колонка {col_idx + 1}: {contractor_name}")
+                                    break
+            
+            # Если все еще не нашли, ищем в других строках (8-12) во второй колонке
+            if not contractor_name:
+                for check_row_idx in range(7, min(13, sheet.nrows)):
+                    check_row = sheet.row(check_row_idx)
+                    if len(check_row) > 1 and check_row[1].value:
+                        potential_name = str(check_row[1].value).strip()
+                        excluded_values = ['заказчик', 'customer', '', 'наименование товара', 'наименование', 'товар', 'ucoin', 'тел']
+                        if potential_name and potential_name.lower() not in excluded_values and len(potential_name) > 2:
+                            # Проверяем, что это похоже на никнейм (не число, не дата)
+                            if not potential_name.isdigit() and not re.match(r'^\d{2}\.\d{2}\.\d{4}', potential_name):
+                                contractor_name = potential_name
+                                print(f"DEBUG: Найден контрагент в строке {check_row_idx + 1}, колонка B: {contractor_name}")
+                                break
+            
+            if not contractor_name:
+                return jsonify({'success': False, 'error': 'Не найден контрагент в файле. Ожидается строка с "Заказчик" или никнейм в строке 11, колонка B'}), 400
+            
+            if not ucoin_order_id:
+                return jsonify({'success': False, 'error': 'Не найден номер заказа в файле (ожидается в строке 5)'}), 400
+            
+            # Ищем заголовки - ищем строку с "№" в первой колонке
+            header_row_idx = None
+            for row_idx in range(10, min(20, sheet.nrows)):
+                row = sheet.row(row_idx)
+                if len(row) > 0:
+                    first_cell = str(row[0].value).strip() if row[0].value else ''
+                    if first_cell == '№' or first_cell == '№':
+                        header_row_idx = row_idx
+                        break
+            
+            if header_row_idx is None:
+                return jsonify({'success': False, 'error': 'Не найдены заголовки таблицы (ожидается строка с "№")'}), 400
+            
+            # Определяем индексы колонок по структуре Excel
+            # Колонка A (индекс 0): № (номер позиции)
+            # Колонка B (индекс 1): Номер поставки
+            # Колонка H (индекс 7): Количество (8-я колонка, судя по логам)
+            # Колонка J (индекс 9): Сумма (10-я колонка, судя по логам)
+            # Цена не используется, нужна только сумма
+            supply_col_idx = 1  # Колонка B
+            qty_col_idx = 7     # Колонка H (количество, 8-я колонка)
+            total_col_idx = 9   # Колонка J (сумма, 10-я колонка)
+            
+            print(f"DEBUG: Индексы колонок - supply={supply_col_idx} (колонка B), qty={qty_col_idx} (колонка H, индекс 7), total={total_col_idx} (колонка J, индекс 9)")
+            print(f"DEBUG: Строка заголовков: {header_row_idx + 1}")
+            
+            # Подключаемся к БД
+            conn = get_db_connection()
+            cursor = conn.cursor()
+            
+            # Ищем контрагента по login (никнейм)
+            cursor.execute('''
+                SELECT id FROM contractors 
+                WHERE login = ? AND (contractor_type & 1) = 1
+                LIMIT 1
+            ''', (contractor_name,))
+            contractor = cursor.fetchone()
+            
+            if not contractor:
+                conn.close()
+                # Не удаляем файл сразу, он может понадобиться после создания контрагента
+                # Возвращаем специальный код ошибки с данными для создания контрагента
+                return jsonify({
+                    'success': False, 
+                    'error': f'Контрагент с никнеймом "{contractor_name}" не найден в базе',
+                    'contractor_not_found': True,
+                    'contractor_data': {
+                        'login': contractor_name,
+                        'name': contractor_name  # Используем никнейм как имя по умолчанию
+                    }
+                }), 400
+            
+            contractor_id = contractor[0] if isinstance(contractor, tuple) else contractor['id']
+            
+            # Проверяем, существует ли уже заказ с таким ucoin_order_id
+            cursor.execute('SELECT id FROM orders WHERE ucoin_order_id = ?', (ucoin_order_id,))
+            existing_order = cursor.fetchone()
+            
+            if existing_order:
+                conn.close()
+                os.unlink(temp_file.name)
+                return jsonify({'success': False, 'error': f'Заказ с номером сделки "{ucoin_order_id}" уже существует (ID: {existing_order[0] if isinstance(existing_order, tuple) else existing_order["id"]})'}), 400
+            
+            # Создаем заказ
+            order_date_db = order_date if order_date else datetime.datetime.now().strftime('%Y-%m-%d')
+            # Используем deal_number как item_number
+            item_number = deal_number if deal_number else ''
+            
+            cursor.execute('''
+                INSERT INTO orders (
+                    contractor_id, item_number, ucoin_order_id, created_at, 
+                    status, payment_status, delivery_status, 
+                    total_amount, owed_amount, is_completed
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                contractor_id,
+                item_number,  # номер сделки с покупателем
+                ucoin_order_id,  # uCoin ID
+                order_date_db,
+                'OLDORDER',  # Временный статус для старых заказов
+                'Полностью',  # Предполагаем что старые заказы полностью оплачены
+                'Получен',
+                0,  # total_amount - посчитаем из позиций
+                0,  # owed_amount - нет задолженности
+                0   # is_completed - не ставим галочку "Завершен"
+            ))
+            
+            order_id = cursor.lastrowid
+            
+            # Читаем позиции заказа (начиная со строки после заголовков)
+            total_order_amount = 0
+            delivery_cost = 0.0  # Стоимость доставки (СДЭК)
+            missing_supplies = []
+            items_processed = 0
+            
+            print(f"DEBUG: Начинаем чтение позиций с строки {header_row_idx + 2} до {sheet.nrows}")
+            
+            for row_idx in range(header_row_idx + 1, sheet.nrows):
+                row = sheet.row(row_idx)
+                
+                # Выводим первые 5 строк для отладки (независимо от содержимого)
+                if row_idx < header_row_idx + 6:
+                    row_debug = []
+                    for col_idx in range(min(10, len(row))):
+                        val = row[col_idx].value if col_idx < len(row) else None
+                        row_debug.append(f"col{col_idx+1}={repr(val)}")
+                    print(f"DEBUG: Строка {row_idx + 1} (индекс {row_idx}): {', '.join(row_debug)}")
+                
+                # Пропускаем пустые строки
+                if len(row) == 0:
+                    if row_idx < header_row_idx + 6:
+                        print(f"DEBUG: Строка {row_idx + 1} пропущена - пустая (len=0)")
+                    continue
+                
+                # Получаем данные позиции (читаем из нужных колонок)
+                # Безопасное преобразование в float (обрабатывает None и пустые строки)
+                def safe_float(value, default=0.0):
+                    if value is None:
+                        return default
+                    if isinstance(value, str) and value.strip() == '':
+                        return default
+                    try:
+                        return float(value)
+                    except (ValueError, TypeError):
+                        return default
+                
+                supply_number_raw = str(row[supply_col_idx].value).strip() if len(row) > supply_col_idx and row[supply_col_idx].value is not None and str(row[supply_col_idx].value).strip() != '' else ''
+                quantity = safe_float(row[qty_col_idx].value if len(row) > qty_col_idx else None)
+                total_price = safe_float(row[total_col_idx].value if len(row) > total_col_idx else None)
+                
+                # Проверяем первую колонку на "Итого" (для пропуска итоговых строк)
+                first_cell_str = ''
+                if len(row) > 0 and row[0].value is not None:
+                    first_cell_str = str(row[0].value).strip()
+                    if 'Итого' in first_cell_str or 'итого' in first_cell_str.lower():
+                        if row_idx < header_row_idx + 6:
+                            print(f"DEBUG: Строка {row_idx + 1} пропущена - найдено 'Итого' в первой колонке: '{first_cell_str}'")
+                        continue
+                
+                if row_idx < header_row_idx + 6:
+                    print(f"DEBUG: Строка {row_idx + 1} - supply='{supply_number_raw}', qty={quantity}, total={total_price}")
+                
+                # Пропускаем если нулевые значения (нет суммы и количества)
+                if total_price == 0 and quantity == 0:
+                    if row_idx < header_row_idx + 6:
+                        print(f"DEBUG: Строка {row_idx + 1} пропущена - нулевые значения (total=0, qty=0)")
+                    continue
+                
+                # Обработка особых случаев:
+                # 000 → поставка R
+                # А-Coin → поставка A
+                # СДЭК → это доставка, не поставка
+                # Почта России → это доставка, не поставка
+                supply_number = supply_number_raw
+                if supply_number == '000':
+                    supply_number = 'R'
+                elif supply_number.upper() in ['А-COIN', 'A-COIN', 'А-COIN', 'А-COIN']:
+                    supply_number = 'A'
+                elif 'СДЭК' in supply_number.upper() or supply_number.upper() == 'СДЭК':
+                    # Это стоимость доставки, сохраняем отдельно
+                    delivery_cost += total_price
+                    if row_idx < header_row_idx + 6:
+                        print(f"DEBUG: Строка {row_idx + 1} - СДЭК (доставка): {total_price}")
+                    continue  # Пропускаем добавление позиции
+                elif 'ПОЧТА РОССИИ' in supply_number.upper() or ('ПОЧТА' in supply_number.upper() and 'РОССИИ' in supply_number.upper()):
+                    # Это стоимость доставки, сохраняем отдельно
+                    delivery_cost += total_price
+                    if row_idx < header_row_idx + 6:
+                        print(f"DEBUG: Строка {row_idx + 1} - Почта России (доставка): {total_price}")
+                    continue  # Пропускаем добавление позиции
+                
+                # Пропускаем если нет поставки
+                if not supply_number or supply_number == '':
+                    if row_idx < header_row_idx + 6:
+                        print(f"DEBUG: Строка {row_idx + 1} пропущена - нет номера поставки (supply_number_raw='{supply_number_raw}')")
+                    continue
+                
+                # Ищем поставку по номеру
+                cursor.execute('''
+                    SELECT ROWID FROM supplies 
+                    WHERE supply_number = ?
+                    LIMIT 1
+                ''', (supply_number,))
+                supply = cursor.fetchone()
+                
+                if not supply:
+                    missing_supplies.append({
+                        'row': row_idx + 1,
+                        'supply_number': supply_number
+                    })
+                    # Если поставка не найдена, создаем позицию с ALERT
+                    supply_id = None
+                    coin_description = 'ALERT'
+                    if row_idx < header_row_idx + 6:
+                        print(f"DEBUG: Строка {row_idx + 1} - поставка '{supply_number}' не найдена, создаем с ALERT")
+                else:
+                    supply_id = supply[0] if isinstance(supply, tuple) else supply['ROWID']
+                    coin_description = ''
+                    if row_idx < header_row_idx + 6:
+                        print(f"DEBUG: Строка {row_idx + 1} - найдена поставка '{supply_number}', supply_id={supply_id}")
+                
+                # Добавляем позицию заказа
+                cursor.execute('''
+                    INSERT INTO order_items (
+                        order_id, supply_id, coin_description,
+                        quantity, unit_price, total_price,
+                        commission_share, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ''', (
+                    order_id,
+                    supply_id,
+                    coin_description,
+                    quantity,
+                    0.0,  # unit_price - не используется, нужна только сумма
+                    total_price,
+                    0.0  # commission_share - для старых заказов не рассчитываем
+                ))
+                
+                items_processed += 1
+                print(f"DEBUG: Добавлена позиция #{items_processed}: supply_id={supply_id}, supply_number={supply_number}, qty={quantity}, total={total_price}, description='{coin_description}'")
+                
+                total_order_amount += total_price
+            
+            print(f"DEBUG: Всего обработано позиций: {items_processed}, общая сумма: {total_order_amount}, доставка: {delivery_cost}")
+            
+            # Обновляем общую сумму заказа (включая доставку)
+            total_with_delivery = total_order_amount + delivery_cost
+            cursor.execute('''
+                UPDATE orders 
+                SET total_amount = ?, delivery_cost = ?, quantity = (
+                    SELECT COALESCE(SUM(quantity), 0) FROM order_items WHERE order_id = ?
+                )
+                WHERE id = ?
+            ''', (total_with_delivery, delivery_cost, order_id, order_id))
+            
+            conn.commit()
+            
+            # Объединяем дублирующиеся поставки
+            merge_duplicate_supplies_in_order(order_id)
+            
+            # Вычитаем из заказа 36857 (если это старый заказ)
+            subtract_from_order_36857(order_id)
+            
+            conn.close()
+            
+            # Удаляем временный файл
+            os.unlink(temp_file.name)
+            
+            result = {
+                'success': True,
+                'order_id': order_id,
+                'ucoin_order_id': ucoin_order_id,
+                'contractor_name': contractor_name,
+                'total_amount': total_order_amount,
+                'items_count': sheet.nrows - header_row_idx - 1
+            }
+            
+            if missing_supplies:
+                result['warnings'] = f'Не найдено поставок: {len(missing_supplies)}. Созданы позиции с ALERT (выделены красным).'
+                result['missing_supplies'] = missing_supplies
+            
+            return jsonify(result)
+            
+        except xlrd.XLRDError as e:
+            os.unlink(temp_file.name)
+            return jsonify({'success': False, 'error': f'Ошибка чтения .xls файла: {str(e)}'}), 400
+        except Exception as e:
+            if os.path.exists(temp_file.name):
+                os.unlink(temp_file.name)
+            print(f"Ошибка импорта старого заказа: {e}")
+            import traceback
+            traceback.print_exc()
+            return jsonify({'success': False, 'error': f'Ошибка импорта: {str(e)}'}), 500
+        
+    except Exception as e:
+        print(f"Ошибка импорта старого заказа: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+
+
+
+@app.route('/api/expenses', methods=['GET'])
+def api_expenses():
+    """Получить список всех расходов"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Создаем таблицу если её нет
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                amount REAL NOT NULL,
+                expense_date TEXT NOT NULL,
+                note TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Получаем все расходы, отсортированные по дате (новые сначала)
+        cursor.execute('''
+            SELECT id, category, amount, expense_date, note, created_at, updated_at
+            FROM expenses
+            ORDER BY expense_date DESC, id DESC
+        ''')
+        
+        expenses = cursor.fetchall()
+        result = []
+        
+        for exp in expenses:
+            result.append({
+                'id': exp['id'],
+                'category': exp['category'] or '',
+                'amount': float(exp['amount']),
+                'expense_date': exp['expense_date'],
+                'note': exp['note'] or '',
+                'created_at': exp['created_at'],
+                'updated_at': exp['updated_at']
+            })
+        
+        conn.close()
+        
+        return jsonify(result)
+        
+    except Exception as e:
+        print(f"Ошибка в api_expenses: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/expenses', methods=['POST'])
+def api_create_expense():
+    """Создать новый расход"""
+    try:
+        data = request.get_json()
+        
+        category = data.get('category', '').strip()
+        amount = float(data.get('amount', 0))
+        expense_date = data.get('expense_date', '')
+        note = data.get('note', '').strip()
+        
+        if not category:
+            return jsonify({'error': 'Категория обязательна'}), 400
+        
+        if amount <= 0:
+            return jsonify({'error': 'Сумма должна быть больше нуля'}), 400
+        
+        if not expense_date:
+            expense_date = datetime.datetime.now().strftime('%Y-%m-%d')
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Создаем таблицу если её нет
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                amount REAL NOT NULL,
+                expense_date TEXT NOT NULL,
+                note TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        cursor.execute('''
+            INSERT INTO expenses (category, amount, expense_date, note)
+            VALUES (?, ?, ?, ?)
+        ''', (category, amount, expense_date, note if note else None))
+        
+        expense_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True, 'id': expense_id})
+        
+    except Exception as e:
+        print(f"Ошибка в api_create_expense: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/expenses/<int:expense_id>', methods=['PUT'])
+def api_update_expense(expense_id):
+    """Обновить расход"""
+    try:
+        data = request.get_json()
+        
+        category = data.get('category', '').strip()
+        amount = float(data.get('amount', 0))
+        expense_date = data.get('expense_date', '')
+        note = data.get('note', '').strip()
+        
+        if not category:
+            return jsonify({'error': 'Категория обязательна'}), 400
+        
+        if amount <= 0:
+            return jsonify({'error': 'Сумма должна быть больше нуля'}), 400
+        
+        if not expense_date:
+            expense_date = datetime.datetime.now().strftime('%Y-%m-%d')
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            UPDATE expenses
+            SET category = ?, amount = ?, expense_date = ?, note = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        ''', (category, amount, expense_date, note if note else None, expense_id))
+        
+        if cursor.rowcount == 0:
+            conn.close()
+            return jsonify({'error': 'Расход не найден'}), 404
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+        
+    except Exception as e:
+        print(f"Ошибка в api_update_expense: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/expenses/<int:expense_id>', methods=['DELETE'])
+def api_delete_expense(expense_id):
+    """Удалить расход"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute('DELETE FROM expenses WHERE id = ?', (expense_id,))
+        
+        if cursor.rowcount == 0:
+            conn.close()
+            return jsonify({'error': 'Расход не найден'}), 404
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+        
+    except Exception as e:
+        print(f"Ошибка в api_delete_expense: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/expenses/categories', methods=['GET'])
+def api_expense_categories():
+    """Получить список категорий расходов"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Получаем уникальные категории
+        cursor.execute('''
+            SELECT DISTINCT category
+            FROM expenses
+            WHERE category IS NOT NULL AND category != ''
+            ORDER BY category
+        ''')
+        
+        categories = [row[0] for row in cursor.fetchall()]
+        
+        # Добавляем стандартные категории, если их еще нет
+        standard_categories = ['Упаковка', 'Расходные материалы', 'Оплата аккаунта', 'uCoin Fee', 'uCoin PRO', 'Доставка', 'Программа учета', 'Компенсация']
+        for cat in standard_categories:
+            if cat not in categories:
+                categories.append(cat)
+        
+        categories.sort()
+        
+        conn.close()
+        
+        return jsonify(categories)
+        
+    except Exception as e:
+        print(f"Ошибка в api_expense_categories: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/dashboard/expenses', methods=['GET'])
+def api_dashboard_expenses():
+    """Статистика по расходам для дашборда"""
+    try:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # Создаем таблицу если её нет
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS expenses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category TEXT NOT NULL,
+                amount REAL NOT NULL,
+                expense_date TEXT NOT NULL,
+                note TEXT,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Расходы за текущий месяц
+        current_month_start = datetime.datetime.now().replace(day=1).strftime('%Y-%m-%d')
+        cursor.execute('''
+            SELECT COALESCE(SUM(amount), 0) as month_total
+            FROM expenses
+            WHERE expense_date >= ?
+        ''', (current_month_start,))
+        
+        month_result = cursor.fetchone()
+        month_total = float(month_result[0]) if month_result and month_result[0] else 0.0
+        
+        # Всего расходов
+        cursor.execute('''
+            SELECT COALESCE(SUM(amount), 0) as total
+            FROM expenses
+        ''')
+        
+        total_result = cursor.fetchone()
+        total = float(total_result[0]) if total_result and total_result[0] else 0.0
+        
+        # Последние 5 расходов
+        cursor.execute('''
+            SELECT id, category, amount, expense_date
+            FROM expenses
+            ORDER BY expense_date DESC, id DESC
+            LIMIT 5
+        ''')
+        
+        recent_expenses = []
+        for exp in cursor.fetchall():
+            recent_expenses.append({
+                'id': exp['id'],
+                'category': exp['category'] or '',
+                'amount': float(exp['amount']),
+                'expense_date': exp['expense_date']
+            })
+        
+        conn.close()
+        
+        return jsonify({
+            'month_total': month_total,
+            'total': total,
+            'recent_expenses': recent_expenses
+        })
+        
+    except Exception as e:
+        print(f"Ошибка в api_dashboard_expenses: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+# ==================== API ENDPOINTS ДЛЯ АНАЛИТИКИ ====================
+
+# ==================== API ENDPOINTS ДЛЯ АНАЛИТИКИ ПЕРЕНЕСЕНЫ В blueprints/analytics.py
+
+# ==================== API для системы напоминаний ====================
+
+# ==================== API для системы напоминаний перенесены в blueprints/reminders.py
+
+
+if __name__ == '__main__':
+    print("SET99 CoinsTrade v2.9 - Новое приложение")
+    print("Приложение запущено на http://localhost:5002")
+    app.run(host='0.0.0.0', port=5002, debug=True)

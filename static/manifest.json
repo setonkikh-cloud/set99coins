@@ -1,0 +1,18 @@
+{
+  "name": "SET99 CoinsTrade",
+  "short_name": "CoinsTrade",
+  "description": "Система управления заказами и поставками",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f9fa",
+  "theme_color": "#007bff",
+  "orientation": "landscape",
+  "icons": [
+    {
+      "src": "/static/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
+

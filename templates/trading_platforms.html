@@ -1,0 +1,386 @@
+{% extends "layout.html" %}
+
+{% block title %}Торговые площадки - SET99 CoinsTrade{% endblock %}
+
+{% block nav_platforms_active %}active{% endblock %}
+
+{% block style_extra %}
+        .right-panel {
+            height: 100vh;
+            overflow: hidden;
+        }
+        
+        .content-wrapper {
+            display: flex;
+            flex: 1;
+            gap: 0;
+            height: 100%;
+            padding: 20px;
+            overflow: hidden;
+            min-height: 0;
+        }
+        
+        .card-panel {
+            width: 700px;
+            min-width: 700px;
+            background: white;
+            border-radius: 8px;
+            margin-right: 20px;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            overflow-y: auto;
+        }
+        
+        .table-panel {
+            width: 1200px;
+            min-width: 1200px;
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            min-height: 0;
+            overflow: hidden;
+        }
+        
+        .form-group {
+            margin-bottom: 15px;
+        }
+        
+        .form-group label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+        }
+        
+        .form-control {
+            width: 100%;
+            padding: 8px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+        }
+        
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+            border-bottom: 1px solid #eee;
+            padding-bottom: 10px;
+        }
+        
+        .card-header h5 {
+            margin: 0;
+        }
+        
+        .table-controls {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin-bottom: 15px;
+        }
+        
+        .search-bar {
+            display: flex;
+        }
+        
+        .search-bar input {
+            flex-grow: 1;
+            margin-right: 10px;
+        }
+        
+        .action-buttons {
+            display: flex;
+            gap: 10px;
+        }
+        
+        .platform-logo {
+            width: 32px;
+            height: 32px;
+            object-fit: contain;
+            border-radius: 4px;
+        }
+        
+        .logo-preview {
+            width: 100px;
+            height: 100px;
+            object-fit: contain;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            margin-top: 10px;
+        }
+        
+        .ag-theme-alpine {
+            flex: 1;
+            margin: 0;
+            min-height: 0;
+            height: 100%;
+        }
+{% endblock %}
+
+{% block content %}
+        <div class="content-wrapper">
+            <div class="card-panel">
+                <div class="card-header">
+                    <h5>Карточка торговой площадки</h5>
+                    <div>
+                        <button class="btn btn-primary btn-sm" id="new-platform-btn"><i class="fas fa-plus"></i> Новый</button>
+                        <button class="btn btn-success btn-sm" id="save-platform-btn"><i class="fas fa-save"></i> Сохранить</button>
+                        <button class="btn btn-danger btn-sm" id="delete-platform-btn"><i class="fas fa-trash"></i> Удалить</button>
+                    </div>
+                </div>
+                <form id="platform-form">
+                    <input type="hidden" id="platform-id">
+                    
+                    <div class="form-group">
+                        <label for="platform-name">Название площадки:</label>
+                        <input type="text" id="platform-name" class="form-control" placeholder="Например: uCoin.net">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="platform-logo">Логотип:</label>
+                        <input type="file" id="platform-logo" class="form-control" accept="image/*">
+                        <img id="logo-preview" class="logo-preview" style="display: none;" alt="Предварительный просмотр">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="buyer-url-mask">Маска ссылки для страницы покупателя:</label>
+                        <input type="text" id="buyer-url-mask" class="form-control" placeholder="https://example.com/user/{buyer_id}">
+                    </div>
+                    
+                    <div class="form-group">
+                        <label for="order-url-mask">Маска ссылки для страницы заказа:</label>
+                        <input type="text" id="order-url-mask" class="form-control" placeholder="https://example.com/order/{order_id}">
+                    </div>
+                </form>
+            </div>
+            
+            <div class="table-panel">
+                <div class="table-controls">
+                    <div class="search-bar">
+                        <input type="text" id="search-input" class="form-control" placeholder="Поиск торговых площадок...">
+                    </div>
+                    <div class="action-buttons">
+                        <button class="btn btn-warning btn-sm" id="edit-platform-btn" disabled>
+                            <i class="fas fa-edit"></i> Редактировать
+                        </button>
+                    </div>
+                </div>
+                <div id="platforms-grid" class="ag-theme-alpine"></div>
+            </div>
+        </div>
+{% endblock %}
+
+{% block scripts_extra %}
+    <script>
+        let gridApi;
+        let selectedPlatformId = null;
+        let platforms = [];
+
+        // Загрузка торговых площадок
+        async function loadPlatforms() {
+            try {
+                const response = await fetch('/api/trading-platforms');
+                if (response.ok) {
+                    platforms = await response.json();
+                    gridApi.setRowData(platforms);
+                    gridApi.sizeColumnsToFit();
+                } else {
+                    console.error('Ошибка загрузки торговых площадок');
+                }
+            } catch (error) {
+                console.error('Ошибка при загрузке торговых площадок:', error);
+            }
+        }
+
+        // Определение колонок для AG-Grid
+        const columnDefs = [
+            { headerName: 'ID', field: 'id', width: 80, sortable: true, filter: true },
+            { 
+                headerName: 'Логотип', 
+                field: 'logo_url', 
+                width: 80,
+                cellRenderer: (params) => {
+                    if (params.value) {
+                        return `<img src="${params.value}" class="platform-logo" alt="Логотип">`;
+                    }
+                    return '';
+                }
+            },
+            { headerName: 'Название', field: 'name', flex: 1, sortable: true, filter: true },
+            { headerName: 'Маска покупателя', field: 'buyer_url_mask', flex: 1, sortable: true, filter: true },
+            { headerName: 'Маска заказа', field: 'order_url_mask', flex: 1, sortable: true, filter: true },
+        ];
+
+        // Инициализация AG-Grid
+        document.addEventListener('DOMContentLoaded', () => {
+            const gridDiv = document.getElementById('platforms-grid');
+            new agGrid.Grid(gridDiv, {
+                columnDefs: columnDefs,
+                rowData: [],
+                defaultColDef: {
+                    resizable: true,
+                    sortable: true,
+                    filter: true
+                },
+                onGridReady: (params) => {
+                    gridApi = params.api;
+                    loadPlatforms();
+                },
+                onRowClicked: (event) => {
+                    selectedPlatformId = event.data.id;
+                    document.getElementById('edit-platform-btn').disabled = false;
+                    loadPlatformData(event.data);
+                }
+            });
+            
+            // Обработчики кнопок
+            document.getElementById('new-platform-btn').addEventListener('click', () => {
+                document.getElementById('platform-form').reset();
+                document.getElementById('platform-id').value = '';
+                selectedPlatformId = null;
+                document.getElementById('edit-platform-btn').disabled = true;
+                document.getElementById('logo-preview').style.display = 'none';
+            });
+            
+            document.getElementById('edit-platform-btn').addEventListener('click', () => {
+                if (selectedPlatformId) {
+                    console.log('Редактирование торговой площадки:', selectedPlatformId);
+                }
+            });
+            
+            document.getElementById('save-platform-btn').addEventListener('click', async () => {
+                const platformId = document.getElementById('platform-id').value;
+                const platformName = document.getElementById('platform-name').value;
+                const buyerUrlMask = document.getElementById('buyer-url-mask').value;
+                const orderUrlMask = document.getElementById('order-url-mask').value;
+                
+                if (!platformName.trim()) {
+                    alert('Название площадки обязательно для заполнения');
+                    return;
+                }
+                
+                const formData = {
+                    name: platformName,
+                    buyer_url_mask: buyerUrlMask,
+                    order_url_mask: orderUrlMask
+                };
+                
+                try {
+                    let response;
+                    if (platformId) {
+                        // Обновление существующей площадки
+                        response = await fetch(`/api/trading-platforms/${platformId}`, {
+                            method: 'PUT',
+                            headers: {
+                                'Content-Type': 'application/json',
+                            },
+                            body: JSON.stringify(formData)
+                        });
+                    } else {
+                        // Создание новой площадки
+                        response = await fetch('/api/trading-platforms', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                            },
+                            body: JSON.stringify(formData)
+                        });
+                    }
+                    if (response.ok) {
+                        const result = await response.json();
+                        console.log('Торговая площадка сохранена:', result);
+                        
+                        // Обновляем данные в таблице
+                        loadPlatforms();
+                        
+                        // Очищаем форму
+                        document.getElementById('platform-form').reset();
+                        document.getElementById('platform-id').value = '';
+                        document.getElementById('logo-preview').style.display = 'none';
+                        selectedPlatformId = null;
+                        document.getElementById('edit-platform-btn').disabled = true;
+                        
+                        alert('Торговая площадка успешно сохранена!');
+                    } else {
+                        const error = await response.json();
+                        console.error('Ошибка сохранения:', error);
+                        alert('Ошибка сохранения: ' + error.error);
+                    }
+                } catch (error) {
+                    console.error('Ошибка при сохранении:', error);
+                    alert('Ошибка при сохранении торговой площадки');
+                }
+            });
+            
+            document.getElementById('delete-platform-btn').addEventListener('click', async () => {
+                if (selectedPlatformId) {
+                    if (confirm('Вы уверены, что хотите удалить эту торговую площадку?')) {
+                        try {
+                            const response = await fetch(`/api/trading-platforms/${selectedPlatformId}`, {
+                                method: 'DELETE'
+                            });
+                            
+                            if (response.ok) {
+                                const result = await response.json();
+                                console.log('Торговая площадка удалена:', result);
+                                
+                                // Обновляем данные в таблице
+                                loadPlatforms();
+                                
+                                // Очищаем форму
+                                document.getElementById('platform-form').reset();
+                                document.getElementById('platform-id').value = '';
+                                document.getElementById('logo-preview').style.display = 'none';
+                                selectedPlatformId = null;
+                                document.getElementById('edit-platform-btn').disabled = true;
+                                
+                                alert('Торговая площадка успешно удалена!');
+                            } else {
+                                const error = await response.json();
+                                console.error('Ошибка удаления:', error);
+                                alert('Ошибка удаления: ' + error.error);
+                            }
+                        } catch (error) {
+                            console.error('Ошибка при удалении:', error);
+                            alert('Ошибка при удалении торговой площадки');
+                        }
+                    }
+                }
+            });
+            
+            // Обработчик загрузки логотипа
+            document.getElementById('platform-logo').addEventListener('change', (event) => {
+                const file = event.target.files[0];
+                if (file) {
+                    const reader = new FileReader();
+                    reader.onload = (e) => {
+                        const preview = document.getElementById('logo-preview');
+                        preview.src = e.target.result;
+                        preview.style.display = 'block';
+                    };
+                    reader.readAsDataURL(file);
+                }
+            });
+        });
+
+        // Загрузка данных площадки в форму
+        function loadPlatformData(platform) {
+            document.getElementById('platform-id').value = platform.id;
+            document.getElementById('platform-name').value = platform.name;
+            document.getElementById('buyer-url-mask').value = platform.buyer_url_mask || '';
+            document.getElementById('order-url-mask').value = platform.order_url_mask || '';
+            
+            if (platform.logo_url) {
+                const preview = document.getElementById('logo-preview');
+                preview.src = platform.logo_url;
+                preview.style.display = 'block';
+            } else {
+                document.getElementById('logo-preview').style.display = 'none';
+            }
+        }
+    </script>
+{% endblock %}

@@ -1,0 +1,350 @@
+{% extends "layout.html" %}
+
+{% block title %}Потеряшки - SET99 CoinsTrade{% endblock %}
+
+{% block nav_service_active %}active{% endblock %}
+
+{% block style_extra %}
+        .lost-coins-wrapper {
+            display: flex;
+            gap: 20px;
+            padding: 20px;
+            height: 100vh;
+            box-sizing: border-box;
+        }
+
+        .lost-coins-card {
+            background: #ffffff;
+            border-radius: 8px;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .lost-coins-form {
+            width: 360px;
+            min-width: 320px;
+            max-width: 420px;
+        }
+
+        .lost-coins-table {
+            flex: 1;
+            min-width: 600px;
+        }
+
+        .lost-coins-form h3,
+        .lost-coins-table h3 {
+            margin: 0 0 20px 0;
+            font-weight: 600;
+            color: #1f2a37;
+        }
+
+        .lost-coins-form .form-group {
+            margin-bottom: 16px;
+        }
+
+        .lost-coins-form label {
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: #4b5563;
+            margin-bottom: 6px;
+            display: block;
+        }
+
+        .lost-coins-form input {
+            width: 100%;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            padding: 10px 12px;
+            font-size: 0.95rem;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+
+        .lost-coins-form input:focus {
+            border-color: #2563eb;
+            outline: none;
+            box-shadow: 0 0 0 3px rgba(37,99,235,0.15);
+        }
+
+        .lost-coins-form .form-actions {
+            display: flex;
+            gap: 10px;
+            margin-top: 10px;
+        }
+
+        .lost-coins-form button {
+            flex: 1;
+            border: none;
+            border-radius: 6px;
+            padding: 10px 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        .btn-primary {
+            background: #2563eb;
+            color: #fff;
+        }
+
+        .btn-primary:hover {
+            background: #1d4ed8;
+        }
+
+        .btn-secondary {
+            background: #6b7280;
+            color: #fff;
+        }
+
+        .btn-secondary:hover {
+            background: #4b5563;
+        }
+
+        .btn-danger {
+            background: #dc2626;
+            color: #fff;
+        }
+
+        .btn-danger:hover {
+            background: #b91c1c;
+        }
+
+        .lost-coins-table .table-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+
+        .lost-coins-table .table-header button {
+            padding: 8px 14px;
+            border-radius: 6px;
+            border: none;
+            background: #059669;
+            color: #fff;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .lost-coins-table .table-header button:hover {
+            background: #047857;
+        }
+
+        #lostCoinsGrid {
+            flex: 1;
+            min-height: 0;
+        }
+{% endblock %}
+
+{% block content %}
+<div class="lost-coins-wrapper">
+    <div class="lost-coins-card lost-coins-form">
+        <h3>Добавить потеряшку</h3>
+        <form id="lostCoinForm">
+            <input type="hidden" id="lostCoinId">
+
+            <div class="form-group">
+                <label for="lostCoinName">Монета *</label>
+                <input type="text" id="lostCoinName" placeholder="Например, 3 копейки 1913" required>
+            </div>
+
+            <div class="form-group">
+                <label for="lostCoinSupply">ID поставки</label>
+                <input type="number" id="lostCoinSupply" min="1" placeholder="Например, 512">
+            </div>
+
+            <div class="form-group">
+                <label for="lostCoinOrder">ID заказа</label>
+                <input type="number" id="lostCoinOrder" min="1" placeholder="Например, 36857">
+            </div>
+
+            <div class="form-actions">
+                <button type="submit" class="btn-primary" id="saveLostCoinBtn">Сохранить</button>
+                <button type="button" class="btn-secondary" onclick="clearLostCoinForm()">Очистить</button>
+            </div>
+            <button type="button" class="btn-danger" id="deleteLostCoinBtn" style="margin-top:10px; display:none;" onclick="deleteLostCoin()">Удалить</button>
+        </form>
+    </div>
+
+    <div class="lost-coins-card lost-coins-table">
+        <div class="table-header">
+            <h3>Список потеряшек</h3>
+            <button type="button" onclick="clearLostCoinForm()">
+                <i class="fas fa-plus"></i> Новая запись
+            </button>
+        </div>
+        <div id="lostCoinsGrid" class="ag-theme-alpine"></div>
+    </div>
+</div>
+
+<script>
+    let lostCoinsGridApi;
+    let selectedLostCoinId = null;
+
+    document.addEventListener('DOMContentLoaded', () => {
+        initLostCoinsGrid();
+        loadLostCoins();
+
+        document.getElementById('lostCoinForm').addEventListener('submit', (event) => {
+            event.preventDefault();
+            saveLostCoin();
+        });
+    });
+
+    function initLostCoinsGrid() {
+        const gridOptions = {
+            columnDefs: [
+                { field: 'id', headerName: 'ID', width: 90, sortable: true },
+                { field: 'coin_name', headerName: 'Монета', flex: 2, sortable: true, filter: true },
+                {
+                    field: 'supply_id',
+                    headerName: 'Поставка',
+                    width: 120,
+                    valueFormatter: (params) => params.value ? `#${params.value}` : ''
+                },
+                {
+                    field: 'order_id',
+                    headerName: 'Заказ',
+                    width: 120,
+                    valueFormatter: (params) => params.value ? `#${params.value}` : ''
+                },
+                {
+                    field: 'created_at',
+                    headerName: 'Добавлено',
+                    width: 180,
+                    valueFormatter: (params) => formatDateTime(params.value)
+                }
+            ],
+            defaultColDef: {
+                resizable: true,
+                sortable: true
+            },
+            rowSelection: 'single',
+            pagination: true,
+            paginationPageSize: 50,
+            onRowClicked: (event) => loadLostCoinIntoForm(event.data)
+        };
+
+        const gridDiv = document.getElementById('lostCoinsGrid');
+        lostCoinsGridApi = agGrid.createGrid(gridDiv, gridOptions);
+    }
+
+    async function loadLostCoins() {
+        try {
+            const response = await fetch('/api/lost-coins');
+            if (!response.ok) {
+                throw new Error('Не удалось загрузить потеряшки');
+            }
+
+            const data = await response.json();
+            lostCoinsGridApi.setGridOption('rowData', data);
+        } catch (error) {
+            console.error(error);
+            alert('Ошибка загрузки данных');
+        }
+    }
+
+    function loadLostCoinIntoForm(entry) {
+        selectedLostCoinId = entry.id;
+        document.getElementById('lostCoinId').value = entry.id;
+        document.getElementById('lostCoinName').value = entry.coin_name || '';
+        document.getElementById('lostCoinSupply').value = entry.supply_id || '';
+        document.getElementById('lostCoinOrder').value = entry.order_id || '';
+        document.getElementById('deleteLostCoinBtn').style.display = 'block';
+        document.getElementById('saveLostCoinBtn').textContent = 'Обновить';
+    }
+
+    function clearLostCoinForm() {
+        selectedLostCoinId = null;
+        document.getElementById('lostCoinForm').reset();
+        document.getElementById('lostCoinId').value = '';
+        document.getElementById('deleteLostCoinBtn').style.display = 'none';
+        document.getElementById('saveLostCoinBtn').textContent = 'Сохранить';
+        if (lostCoinsGridApi) {
+            lostCoinsGridApi.deselectAll();
+        }
+    }
+
+    async function saveLostCoin() {
+        const coinName = document.getElementById('lostCoinName').value.trim();
+        const supplyIdRaw = document.getElementById('lostCoinSupply').value.trim();
+        const orderIdRaw = document.getElementById('lostCoinOrder').value.trim();
+
+        if (!coinName) {
+            alert('Введите название монеты');
+            return;
+        }
+
+        const payload = { coin_name: coinName };
+        if (supplyIdRaw) {
+            const supplyId = Number(supplyIdRaw);
+            if (Number.isNaN(supplyId) || supplyId < 0) {
+                alert('Некорректный ID поставки');
+                return;
+            }
+            payload.supply_id = supplyId;
+        }
+        if (orderIdRaw) {
+            const orderId = Number(orderIdRaw);
+            if (Number.isNaN(orderId) || orderId < 0) {
+                alert('Некорректный ID заказа');
+                return;
+            }
+            payload.order_id = orderId;
+        }
+
+        const url = selectedLostCoinId ? `/api/lost-coins/${selectedLostCoinId}` : '/api/lost-coins';
+        const method = selectedLostCoinId ? 'PUT' : 'POST';
+
+        try {
+            const response = await fetch(url, {
+                method,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.error || 'Ошибка сохранения');
+            }
+
+            clearLostCoinForm();
+            loadLostCoins();
+        } catch (error) {
+            console.error(error);
+            alert(error.message);
+        }
+    }
+
+    async function deleteLostCoin() {
+        if (!selectedLostCoinId) return;
+        if (!confirm('Удалить запись?')) return;
+
+        try {
+            const response = await fetch(`/api/lost-coins/${selectedLostCoinId}`, {
+                method: 'DELETE'
+            });
+            const result = await response.json();
+            if (!response.ok) {
+                throw new Error(result.error || 'Ошибка удаления');
+            }
+            clearLostCoinForm();
+            loadLostCoins();
+        } catch (error) {
+            console.error(error);
+            alert(error.message);
+        }
+    }
+
+    function formatDateTime(value) {
+        if (!value) return '';
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) {
+            return value;
+        }
+        return date.toLocaleString('ru-RU');
+    }
+</script>
+{% endblock %}
+
